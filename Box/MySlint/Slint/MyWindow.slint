@@ -1,0 +1,108 @@
+// ============================================================================
+// 无边框 + 背景透明 + 模糊 —— 窗口模板（封装层）
+//
+// 三件事分别由谁负责：
+//   1. 无边框        -> Window.no-frame: true                     （Slint 跨平台）
+//   2. 背景透明      -> Window.background: transparent            （Slint + winit/DWM）
+//   3. 模糊/毛玻璃   -> Rust 侧 DWM 亚克力（window_effect.rs）
+//   4. 拖动 / 缩放    -> WindowMoveArea / Window.resize-border-width（Slint 原生）
+//
+// 对外配置全部集中在 WindowStyle 这个 global 里：
+//   * main.slint 里：init => { WindowStyle.opacity = 0.6; ... }
+//   * Rust 里     ：ui.global::<WindowStyle>().set_opacity(0.6);
+// 用 global 而不是组件属性，是因为「基组件（MyWindow）上声明的属性
+// 不会出现在生成出来的 Rust API 里」，而 global 两侧都能访问。
+// ============================================================================
+
+
+// 背景材质。Windows 只提供这几种预设，没有“模糊半径”可以调。
+export enum Backdrop {
+    none,      // 不启用系统材质，只有透明
+    blur,      // 只模糊、不着色
+    acrylic,   // 亚克力：模糊 + 轻微着色（推荐）
+    mica,      // 云母：采样壁纸，Windows 11
+    tabbed,    // 标签页材质，Windows 11
+}
+
+
+export global WindowStyle {
+    in-out property <length> resize-border-width : 6px;   // 无边框窗口的边缘缩放热区（逻辑像素）。由 winit 后端处理。
+
+    /// 面板背景不透明度：0 = 完全透明，1 = 完全不透明。
+    /// 越小，窗口后面的桌面透出来越多、模糊越明显。
+    in-out property <float> opacity: 0.45;
+
+    /// 面板基色。实际背景 = panel-color 取 opacity 作为 alpha。
+    in-out property <color> background: #1c1c20;
+
+    /// 背景模糊材质，见 Backdrop。
+    in-out property <Backdrop> backdrop: Backdrop.acrylic;
+
+    /// 标题栏高度 = 拖动识别区高度（也是关闭按钮的垂直基准）。
+    in-out property <length> title-bar-height: 36px;
+
+    /// 左上角标签文字。
+    in-out property <string> window-title: "无边框窗口";
+
+    /// 面板圆角。Windows 11 的 DWM 圆角固定在 ~8px，
+    /// 这里改大会出现「DWM 圆角 + 面板圆角」两套，建议保持 8px。
+    in-out property <length> corner-radius: 8px;
+
+    /// 运行时切换 Backdrop 时通知 Rust 重新设置 DWM 材质。
+    /// 用户不需要手动调用。
+    callback backdrop-changed(Backdrop);
+
+    // 赋值即生效：WindowStyle.backdrop = Backdrop.mica;
+    changed backdrop => {
+        backdrop-changed(backdrop);
+    }
+}
+
+
+export component MyWindow inherits Window {
+    no-frame: true;
+    background: transparent;
+
+
+    // 无边框窗口的边缘缩放热区（逻辑像素）。由 winit 后端处理，不需要写 Win32。
+    resize-border-width: WindowStyle.resize-border-width;
+
+    // 面板铺满整个窗口。
+    // 关键点：背景必须是半透明的（alpha < 1），否则看不见窗口后面的模糊。
+    panel := Rectangle {
+        background: WindowStyle.background.with-alpha(WindowStyle.opacity);
+        border-radius: WindowStyle.corner-radius;
+        border-width: 1px;
+        border-color: rgba(255, 255, 255, 0.10);
+        clip: true;
+
+        VerticalLayout {
+            // ---- 标题栏：高度由 API 控制，整条都是拖动区 ----
+            Rectangle {
+                height: WindowStyle.title-bar-height;
+                background: transparent;
+
+                // 原生拖动：交给系统，所以 Aero Snap、双击最大化、
+                // 键盘/多显示器拖动都是系统行为。
+                WindowMoveArea { }
+
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 46px;   // 给右上角关闭按钮留位置
+                    Text {
+                        text: WindowStyle.window-title;
+                        color: rgba(255, 255, 255, 0.88);
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // ---- 内容区占位 ----
+            // 真实内容写在 main.slint 的 MainWindow 里（叠加在面板之上）。
+            Rectangle {
+                background: transparent;
+            }
+        }
+    }
+}

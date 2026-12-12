@@ -1,0 +1,53 @@
+import { Button } from "std-widgets.slint";
+import { Varian } from "../../../../Slint/VariantAnimation.slint";
+
+export component MainWindow inherits Window {
+    preferred-width: 700px;
+    preferred-height: 500px;
+    background: rgb(200,200,200);
+
+    default-font-weight:900;
+    default-font-size:16px;
+    in-out property <bool> left :true;    // 判断本次是向左移动还是向右移动
+    in-out property <int> rx : 0;
+
+    // 使用
+    Var := Varian {
+        value: 0;
+
+        click(value) => {
+            rx = value
+        }
+        end_click(value) => {
+            debug("结束了");
+        }
+    }
+
+    Rectangle {
+        x: rx * 1px;
+        y: 150px;
+        width: 100px;
+        height: 100px;
+        background: rgba(100, 100 , 100 , 0.5);
+        border-radius : 15px;
+        clip : true;
+    }
+
+    Button {
+        text : "点我刷新动画";
+        width: 200px;
+        height: 50px;
+        x : 260px;
+        y : 310px;
+
+        clicked => {
+            if parent.left == true {
+                Var.value = parent.width / 1px - 100;
+                parent.left = false;
+            }else{
+                Var.value = 0;
+                parent.left = true;
+            }
+        }
+    }
+}

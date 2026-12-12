@@ -1,0 +1,47 @@
+
+
+
+export component Varian{
+    // 外部属性API
+        in-out property <int> value : 0;                                //  核心，只有改变这个值才能开始动画
+        in-out property <duration> duration : 500ms;                // 本次动画的耗时
+        in-out property <duration> delay : 0ms;                     // 每次插值开始动画时的等待时间
+        in-out property <easing> easing : ease-in-out;              // 设置动画的线性曲线
+        in-out property <int> iteration-count : 1;                  // 动画的循环次数
+
+    // 外部回调函数
+        callback click(value : int);                   // 动画的每帧回调。 参数 : <value>->当前帧时的值
+        callback end_click(value : int);               // 动画结束时回调。 参数 : <value>->当前帧时的值
+        callback start_click(value :int);
+
+       
+    // 内部属性
+        private property <int> value_private : value;
+        private property <bool> start_or_end : true;
+        private property <int> ago_value :0;
+
+    /* 实现逻辑 */
+    changed value_private => {
+        click(value_private);
+
+        // 判断是否刚开始
+        if start_or_end == true{
+            start_or_end = false;
+            start_click(ago_value);
+        }
+
+        // 判断是否结束
+        if value_private == value{
+            end_click(value);
+            start_or_end = true;
+            ago_value = value;
+        }
+    }
+
+    animate value_private {
+        duration: duration;
+        delay: delay;                  // 起跑前等待，也就是开始前的延迟，只对第一次动画有效，后面的重复动画无效
+        easing: ease-in-out;           //  设置线性曲线
+        iteration-count: iteration-count;            // 设置重复次数，如果为0，则不会触发本次的线性变化，delay的时间跑完后，直接跳到终点 ， 如果值小于0，则表示无限循环
+    }
+}

@@ -1,0 +1,46 @@
+
+import { StretchMove } from "../../../../Slint/stretch_move.slint";
+
+export component MainWindow inherits Window{
+    preferred-width: 700px;
+    preferred-height: 450px;
+    background: rgb(80,80,80);
+
+    Rectangle {
+        width: 400px;
+        height: 400px;
+        background: #07C6FF;
+        clip:true;
+        StretchMove {
+            now-x : -1px;
+            now_y :50px;
+            now-width: 200px;
+            now-height: 200px;
+            move_off :true;
+            stretch_off :true;
+            move_mini_x :50px;
+            move_mini_y :0px;
+            move_max_x :150px;
+            move_max_y: 200px;
+            sm_stretchEvent(x, y , w , h) => {
+                debug("拉伸了 : " , x , y , w , h)
+            }
+            sm_MouselzEvent(pos-x, pos-y , zone) => {
+                debug("下一个领域 : " , zone);
+                self.now-x = -1px;                 // 测试错误处理
+            }
+            sm_errEvent(err-value, collide-value, err-text) => {
+                debug("你好，丝柯克");
+            }
+
+            Rectangle {
+                x : 0;                                // 必须
+                y: 0;                                 // 必须
+                width: parent.now-width;              // 必须
+                height: parent.now-height;            // 必须
+                background: rgb(0,0,0);
+                border-radius :0px;
+            }
+        }
+    }
+}

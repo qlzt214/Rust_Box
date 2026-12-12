@@ -1,0 +1,839 @@
+ // 鼠标按下后，刷新的信息
+struct press_event_struct {
+     press_self_x : length,              // 记录鼠标按下时，鼠标相对控件的x轴坐标
+     press_self_y : length,              // 记录鼠标按下时，鼠标相对控件的y轴坐标
+     press_self_right_x : length,        // 记录鼠标按下时，鼠标x轴坐标与右边边界的间隔
+     press_self_down_y : length,         // 记录鼠标按下时，鼠标y轴坐标与底边边界的间隔
+     right_x : length,                   // 记录鼠标按下时，控件的右边边距相对父组件的x轴坐标
+     down_y : length,                    // 记录鼠标按下时，控件的下边边距相对父组件的y轴坐标
+     now_button :PointerEventButton      // 记录当前是鼠标哪个键按下的控件
+}
+
+// 实时记录每次拉伸和移动后的控件大小以及位置，即便关闭了拉伸和移动事件
+struct stretch_move_xywh_struct {
+    x : length,
+    y : length,
+    width : length,
+    height : length,
+}
+
+// 有错误处理的版本
+export component StretchMove inherits Rectangle {
+
+    // 外部属性API
+        // 关于控件的初始位置和初始大小的属性
+            in-out property <length> now-x : 0px;                                 // 设置当前控件出现的y轴坐标
+            in-out property <length> now-y : 0px;                                 // 设置当前控件出现的x轴坐标
+            in-out property <length> now-width : 100px;                           // 设置当前控件的长度
+            in-out property <length> now-height : 100px;                          // 设置当前控件的高度
+        // 整体功能
+            in-out property <bool> debug_off : true;                                  // 选择错误时的状态，true : 发生错误时打印日志 ， false : 什么都不做
+        //关于move的属性设置
+            // 其它
+                in-out property <PointerEventButton> move_button : left;              // 设置当鼠标什么按键按住时，才触发移动
+                in-out property <MouseCursor> move_style : default;                   // 设置鼠标触发移动阈值时的样式
+            // 移动范围系列
+                in-out property <length> move_mini_x : -20000000px ;                  // 设置控件最小可移动到的x轴
+                in-out property <length> move_max_x : 2000000px ;                     // 设置控件最大可移动到的x轴
+                in-out property <length> move_mini_y : -20000000px ;                  // 设置控件最小可移动到的y轴
+                in-out property <length> move_max_y : 2000000px ;                     // 设置控件最大可移动到的y轴
+            // 触发阈值系列
+                in-out property <[length]> move_x_value : [-1px , -1px];              // 设置移动事件触发区间，左右都是开区间，例如[100px , 200px]则表示鼠标坐标f(x)100px <= x <= 200px时才可以触发移动事件 ，如果左右都小于0，则控件在x轴上全局都可以触发。
+                in-out property <[length]> move_y_value : [-1px , -1px];              // 作用和上面这个效果一样，只不过是y轴坐标
+
+        //关于struct的属性设置
+            // 功能系列
+                // 其它
+                   in-out property<bool> stretch_off :true;                                  // 设置是否开启拉伸功能
+                   in-out property<bool> move_off :true;                                     // 设置是否开启移动功能
+                // 长度
+                    in-out property<bool> stretch_mini_width_off : true;                     // 是否开启最小拉伸长度功能
+                    in-out property<bool> stretch_max_width_off : true;                      // 是否开启最大拉伸长度功能
+                    in-out property<length> stretch_mini_width : 0px;                        // 设置控件可拉伸的最小长度
+                    in-out property<length> stretch_max_width : 2000000px;                   // 设置控件可拉伸的最大长度
+                // 高度
+                    in-out property<bool> stretch_mini_height_off : true;                    // 是否开启最小拉伸高度功能
+                    in-out property<bool> stretch_max_height_off : true;                     // 是否开启最大拉伸高度功能
+                    in-out property <length> stretch_mini_height : 0px;                      // 设置控件可拉伸的最小高度
+                    in-out property<length> stretch_max_height : 2000000px;                  // 设置控件可拉伸的最大高度
+
+            //  拉伸触发阈值系列
+                in-out property <[length]> stretch_left_up_value :[4px , 4px];            // 设置左上的拉伸触发阈值
+                in-out property <[length]> stretch_left_down_value :[4px , 4px];          // 设置左下的拉伸触发阈值
+                in-out property <[length]> stretch_right_up_value :[4px , 4px];           // 设置右上的拉伸触发阈值
+                in-out property <[length]> stretch_right_down_value :[4px , 4px];         // 设置右下的拉伸触发阈值
+                in-out property <length> stretch_up_value :4px;                           // 设置上拉伸的的触发阈值
+                in-out property <length> stretch_down_value :4px;                         // 设置下拉伸的的触发阈值
+                in-out property <length> stretch_left_value :4px;                         // 设置左拉伸的的触发阈值
+                in-out property <length> stretch_right_value :4px;                        // 设置右拉伸的的触发阈值
+            // 鼠标样式系列
+                in-out property <MouseCursor> stretch_left_up_style : nw-resize;        // 设置鼠标触发左上拉伸阈值时的样式
+                in-out property <MouseCursor> stretch_left_down_style :sw-resize;       // 设置鼠标触发左下拉伸阈值时的样式
+                in-out property <MouseCursor> stretch_right_up_style :ne-resize;        // 设置鼠标触发右上拉伸阈值时的样式
+                in-out property <MouseCursor> stretch_right_down_style :se-resize;      // 设置鼠标触发右下拉伸阈值时的样式
+                in-out property <MouseCursor> stretch_up_style :n-resize;               // 设置鼠标触发上拉伸阈值时的样式
+                in-out property <MouseCursor> stretch_down_style :s-resize;             // 设置鼠标触发下拉伸阈值时的样式
+                in-out property <MouseCursor> stretch_left_style :w-resize;             // 设置鼠标触发左拉伸阈值时的样式
+                in-out property <MouseCursor> stretch_right_style :e-resize;            // 设置鼠标触发右拉伸阈值时的样式
+
+
+     // 外部事件回调
+         //  原生回调的导出
+             callback sm_moved(pos_x :length , pos_y :length);                                              // 鼠标按住时的移动事件 => TouchArea::moved
+             callback sm_click(pos_x :length , pos_y :length);                                              // 鼠标点击事件 => TouchArea::click
+             callback sm_double-clicked();                                                                  // 鼠标双击事件 => TouchArea::click
+             callback sm_press_down(pos_x :length , pos_y :length , button :PointerEventButton);            // 鼠标任意键按下事件 => TouchArea::moved::pointer-event< event == PointerEventKind.down >
+             callback sm_press_up(pos_x :length , pos_y :length , button :PointerEventButton);              // 鼠标任意键松开事件 => TouchArea::pointer-event< event == PointerEventKind.up >
+             callback sm_mouseMove(pos_x :length , pos_y :length);                                          // 鼠标在控件内移动事件 => TouchArea::pointer-event< event == PointerEventKind.move >
+             callback sm-pointer-event(event :PointerEvent);                                                // 原生pointer-event事件 => TouchArea::pointer-event
+         // 自己添加的事件回调
+             callback sm_stretchEvent(x :length , y :length , width :length , height :length);              // 触发拉伸事件时回调，即便已经将stretch_off设置为false
+             callback sm_moveEvent(x :length , y :length);                                                  // 触发移动事件时回调，即便已经将move_off设置为false
+             callback sm_MouselzEvent(pos_x :length , pos_y :length , zone :string);                        // 当鼠标进入另外一个拉伸项或移动触发阈值时，则会回调
+             callback sm_errEvent(err_value :string , collide_value :string ,err_text :string);             // 这个函数用来处理所有因使用者的逻辑错误，可能导致一些功能异常的错误，所有错误的检测和错误信息的生产会通过下方< 值回调，错误处理 >来完成，然后回调这个函数来处理
+
+
+     //  外部函数API
+         // 方法定义
+             callback press_updata(pos_x :length , pos_y :length , button :PointerEventButton);             // 鼠标按住触发拉伸或移动事件时，如果控件的大小改变，就可以调用这个方法防止控件乱飞
+
+         // 方法实现
+             press_updata(pos_x , pos_y , button) => {
+                         press_event.press_self_x = pos_x;
+                         press_event.press_self_y = pos_y;
+                         press_event.press_self_right_x = now_width - pos_x;
+                         press_event.press_self_down_y = now_height - pos_y;
+                         press_event.right_x = now_x + now_width;
+                         press_event.down_y = now_y + now_height;
+                         press_event.now_button = button;
+             }
+
+
+    // 内部属性，也就是外部访问不到的属性
+        private property <press_event_struct> press_event :  {
+                press_self_x: 0px,
+                press_self_y: 0px,
+                press_self_right_x: 0px,
+                press_self_down_y: 0px,
+                right_x: 0px,
+                down_y: 0px,
+                now_button: PointerEventButton.other
+        };   // 当鼠标按住控件后就会向里面写入数据
+        private property <stretch_move_xywh_struct> stretch_move_xywh : {
+            x : 0px,
+            y : 0px,
+            width : 0px,
+            height : 0px,
+        };
+        private property <string> now_press;                   // 记录当前进入到了哪个事件的阈值内
+        private property <bool> press_tf : false;              // 记录当前是否有事件在执行
+        private property <MouseCursor> now_cursor :default;    // 绑定属性，当前的鼠标样式。
+        private property <length> global_pos_x;                // 鼠标按下并移动时，记录鼠标相对父组件的x轴坐标
+        private property <length> global_pos_y;                // 鼠标按下并移动时，记录鼠标相对父组件的y轴坐标
+        /*  下面这4个变量只在内部函数的stretch_press用到  */
+        private property <length> hc_x;
+        private property <length> hc_y;
+        private property <length> hc_w;
+        private property <length> hc_h;
+
+
+    // 内部函数
+        function update(pos_x :length , pos_y :length) {
+            if press_tf == false {       // 确保当前没有在执行任何一个事件
+                // 其它操作
+                let hc_now_press = now_press;          // 缓存这个内部属性
+
+                // 左上拉伸
+                if pos_x < stretch_left_up_value[0] && pos_y < stretch_left_up_value[1]{
+                    now_cursor = stretch_left_up_style;
+                    now_press = "left_up";
+                }
+                // 左下拉伸
+                else if pos_x < stretch_left_down_value[0] && pos_y > now_height - stretch_left_down_value[1] {
+                    now_cursor = stretch_left_down_style;
+                    now_press = "left_down";
+                }
+                // 右上拉伸
+                else if pos_x > now_width - stretch_right_up_value[0] && pos_y < stretch_right_up_value[1]{
+                    now_cursor = stretch_right_up_style;
+                    now_press = "right_up";
+                }
+                // 右下拉伸
+                else if pos_x > now_width - stretch_right_down_value[0] && pos_y > now_height - stretch_right_down_value[1] {
+                    now_cursor = stretch_right_down_style;
+                    now_press = "right_down";
+                }
+                // 上拉伸
+                else if pos_y < stretch_up_value {
+                    now_cursor = stretch_up_style;
+                    now_press = "up";
+                }
+                // 下拉伸
+                else if pos_y > now_height - stretch_down_value {
+                    now_cursor = stretch_down_style;
+                    now_press = "down";
+                }
+                // 左拉伸
+                else if pos_x < stretch_left_value {
+                    now_cursor = stretch_left_style;
+                    now_press = "left";
+                }
+                // 右拉伸
+                else if pos_x > now_width - stretch_right_value {
+                    now_cursor = stretch_right_style;
+                    now_press = "right";
+                }
+                // 移动阈值
+                else if ( pos_x >= move_x_value[0] && pos_x <= move_x_value[1] ) || ( move_x_value[0] < 0 && move_x_value[1] < 0){      // 判断鼠标是否在设置的x轴区间内，具体规则看move_x_value这个外部属性的注释
+                    if ( pos_y >= move_y_value[0] && pos_y <= move_y_value[1] ) || ( move_y_value[0] < 0 && move_y_value[1] < 0){      // 判断鼠标是否在设置的y轴区间内，具体规则看move_y_value这个外部属性的注释
+                        now_cursor = move_style;
+                        now_press = "move";
+                    }
+                    else {
+                         now_cursor = default;
+                         now_press = "None";
+                    }
+                }
+                // 什么事件都没有
+                else{
+                   now_cursor = default;
+                   now_press = "None";
+                }
+
+                // 判断是不是进入了另外一个拉伸项或移动事件的触发阈值，是的话则回调这个事件
+                if hc_now_press != now_press {
+                    sm_MouselzEvent(pos_x, pos-y , now_press);
+                }
+
+            }
+       }      //  使用该函数时，pos_x和pos_y对应当前鼠标相对控件的x轴和y轴坐标，这个函数用来刷新当前函数的触发事件阈值
+        function stretch_press(in_x :length , in_y :length , in_w :length , in_h :length){
+            hc_x = in_x;
+            hc_y = in_y;
+            hc_w = in_w;
+            hc_h = in_h;
+
+            // 检测拉伸的大小是否越过最小值以及最大值
+            /*  长度边界处理  */
+            if hc_w < stretch_mini_width && stretch_mini_width_off == true{
+                hc_w = stretch_mini_width;
+                hc_x = now_x;
+            }
+            else if hc_w > stretch_max_width && stretch_max_width_off == true{
+                hc_w = stretch_max_width;
+                hc_x = now_x;
+            }
+            /*  高度边界处理  */
+            if hc_h < stretch_mini_height && stretch_mini_height_off == true{
+                hc_h = stretch_mini_height;
+                hc_y = now_y;
+            }
+            else if hc_h > stretch_max_height && stretch_max_height_off == true{
+                hc_h = stretch_max_height;
+                hc_y = now_y;
+            }
+            /* 最小x轴边界处理 */
+            if hc_x < move_mini_x {
+                hc_x = move_mini_x;
+                hc_w = press_event.right_x - hc_x;
+            }
+
+
+            // 最后处理
+            if stretch_off == true {   // 如果stretch_off外部属性为true
+                now_x = hc_x ;
+                now_y = hc_y ;
+                now_width = hc_w ;
+                now_height = hc_h;
+            }
+
+            sm_stretchEvent(hc_x, hc_y, hc_w, hc_h);        // 最后回调拉伸事件
+
+
+        }  // 通过这个函数，来调整控件的大小，所有拉伸过程计算出的控件的位置以及大小，都会通过这个函数来调整
+        function move_press(x :length , y :length) {
+            hc_x = x;
+            hc_y = y;
+
+            if move_off == true{
+                if hc_x < move_mini_x {
+                    hc_x = move_mini_x
+                }
+                else if hc_x > move_max_x {
+                    hc_x = move_max_x
+                }
+                if hc_y < move_mini_y {
+                    hc_y = move_mini_y
+                }
+                else if hc_y > move_max_y {
+                    hc_y = move_max_y
+                }
+
+                now_x = hc_x;
+                now_y = hc_y ;
+            }
+            sm_moveEvent(x , y);
+        }      // 和上面的sretch_press的作用一样，算好的值就传入这个函数，由这个函数来改变控件的位置
+        function err(err_value :string , collide_value :string , err_text :string){
+            if debug_off == true {
+                debug("stretch_move Err {" , "\n" , "   错误属性 : " , err_value , "\n" , "   冲突属性 : " , collide_value , "\n" , "   错误原因 : " , err_text , "\n" , "}");
+            }
+            sm_errEvent(err-value, collide-value, err-text);
+        }   // 用来处理错误日志逻辑
+
+
+    // 值回调，错误处理
+        changed now_x => {
+            if now_x < move_mini_x {
+                err("now_x" , "move_mini_x" , " now_x 小于 move_mini_x !!!");
+            }
+            else if now_x > move_max_x {
+                err("now_x" , "move_max_x" , " now_x 大于 move_max_x !!!");
+            }
+        }
+        changed now_y => {
+            if now_y < move_mini_y {
+                err("now_y" , "move_mini_y" , " now_y 小于 move_mini_y !!!");
+            }  // // now_y的值是否小于move_mini_y
+            else if now_y > move_max_y {
+                err("now_y" , "move_max_y" , " now_y 大于 move_max_y !!!");
+            } // now_y的值是否大于move_max_y
+        }
+        changed move_max_x => {
+            if move_max_x < now_x {
+                err("move_max_x" , "now-x" , "move_max_x 小于 now-x !!!");
+            }
+            else if move_max_x >= move_mini_x {
+                err("move_max_x" , "move_mini_x" , "move_max_x 大于 move_mini_x !!!");
+            }
+        }
+        changed move_max_y => {
+            if move_max_y < now_y {
+                err("move_max_y" , "now-y" , "move_max_y 小于 now-y !!!");
+            }
+            else if move_max_y <= move_mini_y {
+                err("move_max_y" , "move_mini_y" , "move_max_y 小于等于 move_mini_y !!!");
+            }
+        }
+        changed move_mini_x => {
+            if move_mini_x > now_x {
+                err("move_mini_x", "now-x" , "move_mini_x 大于 now-x");
+            }
+            else if move_mini_x >= move_max_x {
+                err("move_mini_x" , "move_max_x" , "move_mini_x 大于或等于 move_max_x !!!");
+            }
+        }
+        changed move_mini_y => {
+            if move_mini_y > now_y {
+                err("move_mini_y" , "now-y" , "move_mini_y 大于 now_y");
+            }
+            else if move_mini_y >= move_max_y {
+                err("move_mini_y" , "move_max_y" , "move_mini_y 大于或等于 move_max_y !!!")
+            }
+        }
+
+
+
+
+    x: now-x;
+    y: now-y;
+    width: now-width;
+    height: now-height;
+    background: rgba(0, 0 , 0 , 0);
+    border-radius :0px;
+
+
+    TouchArea {
+        mouse-cursor: now_cursor;
+        moved => {
+            global_pos_x = self.mouse_x  + now_x;      // 计算算鼠标相对父控件的x轴坐标
+            global_pos_y = self.mouse_y  + now_y;      // 计算鼠标相对父控件的y轴坐标
+            // 拉伸代码块
+            if now_press != "move" && now_press != "None" {
+                if now_press == "left_up"{
+                    stretch_move_xywh.x =  global_pos_x - press_event.press_self_x ;
+                    stretch_move_xywh.y = global_pos_y - press_event.press_self_y;
+                    stretch_move_xywh.width  = press_event.right_x - stretch_move_xywh.x;
+                    stretch_move_xywh.height  = press_event.down_y - stretch_move_xywh.y;
+                }
+                else if  now_press == "left_down"{
+                    stretch_move_xywh.x = global_pos_x - press_event.press_self_x ;
+                    stretch_move_xywh.y = now_y ;
+                    stretch_move_xywh.width = press_event.right_x - stretch_move_xywh.x;
+                    stretch_move_xywh.height = press_event.press_self_down_y + self.mouse_y;
+                }
+                else if  now_press == "right_up"{
+                    stretch_move_xywh.x = now_x ;
+                    stretch_move_xywh.y = global_pos_y - press_event.press_self_y ;
+                    stretch_move_xywh.width = self.mouse_x + press_event.press_self_right_x;
+                    stretch_move_xywh.height = press_event.down_y - stretch_move_xywh.y;
+                }
+                else if now_press == "right_down"{
+                    stretch_move_xywh.x = now_x;
+                    stretch_move_xywh.y = now_y;
+                    stretch_move_xywh.width = global_pos_x - stretch_move_xywh.x + press_event.press_self_right_x;
+                    stretch_move_xywh.height  = global_pos_y - stretch_move_xywh.y + press_event.press_self_down_y;
+                }
+                else if now_press == "up" {
+                    stretch_move_xywh.x = now_x;
+                    stretch_move_xywh.y = global_pos_y - press_event.press_self_y;
+                    stretch_move_xywh.width  = now_width;
+                    stretch_move_xywh.height  = press_event.down_y - stretch_move_xywh.y;
+                }
+                else if now_press == "down" {
+                    stretch_move_xywh.x = now_x;
+                    stretch_move_xywh.y = now_y;
+                    stretch_move_xywh.width = now_width;
+                    stretch_move_xywh.height = global_pos_y - stretch_move_xywh.y + press_event.press_self_down_y;
+                }
+                else if now_press == "left" {
+                    stretch_move_xywh.x = global_pos_x - press_event.press_self_x;
+                    stretch_move_xywh.y = now_y;
+                    stretch_move_xywh.width  = press_event.right_x - stretch_move_xywh.x;
+                    stretch_move_xywh.height  = now_height;
+                }
+                else if now_press == "right" {
+                    stretch_move_xywh.x = now_x;
+                    stretch_move_xywh.y = now_y;
+                    stretch_move_xywh.width  = global_pos_x + press_event.press_self_right_x - stretch_move_xywh.x;
+                    stretch_move_xywh.height  = now_height;
+                }
+                stretch_press(stretch_move_xywh.x , stretch_move_xywh.y , stretch_move_xywh.width , stretch_move_xywh.height)
+            }
+
+            // 移动代码块
+            else if  now_press == "move" {
+                if press_event.now_button == move_button {                  // 判断当前鼠标按下的按键是不是设置的 move-button 属性
+                    move_press(
+                        global_pos_x - press_event.press_self_x ,
+                        global_pos_y - press_event.press_self_y
+                    )
+                }
+            }
+            // 什么事件都没有触发的代码块
+            else {
+                 stretch_move_xywh.x = now_x;
+                 stretch_move_xywh.y = now_y;
+                 stretch_move_xywh.width = now_width;
+                 stretch_move_xywh.height  = now_height;
+            }
+
+            sm_moved(self.mouse_x , self.mouse_y);
+        }
+
+
+        clicked => {  sm_click(self.mouse-x , self.mouse-y);  }
+
+
+        double-clicked => { sm_double-clicked(); }
+
+
+        pointer-event(event) => {
+            let mouse_x = self.mouse-x;      // 缓存self.mouse-x , 鼠标相对于控件的x轴坐标;
+            let mouse_y = self.mouse-y;      // 缓存self.mouse-y , 鼠标相对于控件的y轴坐标
+
+            if event.kind == PointerEventKind.down {
+                press_tf = true;
+                press_updata(mouse_x , mouse_y , event.button);     //  更新动态数据
+                sm_press_down(mouse-x , mouse_y , event.button);
+            }
+
+
+            else if event.kind == PointerEventKind.up {
+                press_tf = false;
+                update(mouse_x, mouse_y);
+                sm_press_up(self.mouse-x , mouse_y, event.button);
+            }
+
+
+            else if event.kind == PointerEventKind.move {
+                update(mouse_x, mouse_y);
+                sm_mouseMove(mouse-x , mouse-y);
+            }
+
+            sm-pointer-event(event);
+        }
+    }
+}
+
+// 没有错误处理的版本
+export component StretchMoveNotWrongPorcess inherits Rectangle {
+
+    // 外部属性API
+        // 关于控件的初始位置和初始大小的属性
+            in-out property <length> now-x : 0px;                                 // 设置当前控件出现的y轴坐标
+            in-out property <length> now-y : 0px;                                 // 设置当前控件出现的x轴坐标
+            in-out property <length> now-width : 100px;                           // 设置当前控件的长度
+            in-out property <length> now-height : 100px;                          // 设置当前控件的高度
+        // 整体功能
+            in-out property <bool> debug_off : true;                                  // 选择错误时的状态，true : 发生错误时打印日志 ， false : 什么都不做
+        //关于move的属性设置
+            // 其它
+                in-out property <PointerEventButton> move_button : left;              // 设置当鼠标什么按键按住时，才触发移动
+                in-out property <MouseCursor> move_style : default;                   // 设置鼠标触发移动阈值时的样式
+            // 移动范围系列
+                in-out property <length> move_mini_x : -20000000px ;                  // 设置控件最小可移动到的x轴
+                in-out property <length> move_max_x : 2000000px ;                     // 设置控件最大可移动到的x轴
+                in-out property <length> move_mini_y : -20000000px ;                  // 设置控件最小可移动到的y轴
+                in-out property <length> move_max_y : 2000000px ;                     // 设置控件最大可移动到的y轴
+            // 触发阈值系列
+                in-out property <[length]> move_x_value : [-1px , -1px];              // 设置移动事件触发区间，左右都是开区间，例如[100px , 200px]则表示鼠标坐标f(x)100px <= x <= 200px时才可以触发移动事件 ，如果左右都小于0，则控件在x轴上全局都可以触发。
+                in-out property <[length]> move_y_value : [-1px , -1px];              // 作用和上面这个效果一样，只不过是y轴坐标
+
+        //关于struct的属性设置
+            // 功能系列
+                // 其它
+                   in-out property<bool> stretch_off :true;                                  // 设置是否开启拉伸功能
+                   in-out property<bool> move_off :true;                                     // 设置是否开启移动功能
+                // 长度
+                    in-out property<bool> stretch_mini_width_off : true;                     // 是否开启最小拉伸长度功能
+                    in-out property<bool> stretch_max_width_off : true;                      // 是否开启最大拉伸长度功能
+                    in-out property<length> stretch_mini_width : 0px;                        // 设置控件可拉伸的最小长度
+                    in-out property<length> stretch_max_width : 2000000px;                   // 设置控件可拉伸的最大长度
+                // 高度
+                    in-out property<bool> stretch_mini_height_off : true;                    // 是否开启最小拉伸高度功能
+                    in-out property<bool> stretch_max_height_off : true;                     // 是否开启最大拉伸高度功能
+                    in-out property <length> stretch_mini_height : 0px;                      // 设置控件可拉伸的最小高度
+                    in-out property<length> stretch_max_height : 2000000px;                  // 设置控件可拉伸的最大高度
+
+            //  拉伸触发阈值系列
+                in-out property <[length]> stretch_left_up_value :[4px , 4px];            // 设置左上的拉伸触发阈值
+                in-out property <[length]> stretch_left_down_value :[4px , 4px];          // 设置左下的拉伸触发阈值
+                in-out property <[length]> stretch_right_up_value :[4px , 4px];           // 设置右上的拉伸触发阈值
+                in-out property <[length]> stretch_right_down_value :[4px , 4px];         // 设置右下的拉伸触发阈值
+                in-out property <length> stretch_up_value :4px;                           // 设置上拉伸的的触发阈值
+                in-out property <length> stretch_down_value :4px;                         // 设置下拉伸的的触发阈值
+                in-out property <length> stretch_left_value :4px;                         // 设置左拉伸的的触发阈值
+                in-out property <length> stretch_right_value :4px;                        // 设置右拉伸的的触发阈值
+            // 鼠标样式系列
+                in-out property <MouseCursor> stretch_left_up_style : nw-resize;        // 设置鼠标触发左上拉伸阈值时的样式
+                in-out property <MouseCursor> stretch_left_down_style :sw-resize;       // 设置鼠标触发左下拉伸阈值时的样式
+                in-out property <MouseCursor> stretch_right_up_style :ne-resize;        // 设置鼠标触发右上拉伸阈值时的样式
+                in-out property <MouseCursor> stretch_right_down_style :se-resize;      // 设置鼠标触发右下拉伸阈值时的样式
+                in-out property <MouseCursor> stretch_up_style :n-resize;               // 设置鼠标触发上拉伸阈值时的样式
+                in-out property <MouseCursor> stretch_down_style :s-resize;             // 设置鼠标触发下拉伸阈值时的样式
+                in-out property <MouseCursor> stretch_left_style :w-resize;             // 设置鼠标触发左拉伸阈值时的样式
+                in-out property <MouseCursor> stretch_right_style :e-resize;            // 设置鼠标触发右拉伸阈值时的样式
+
+
+     // 外部事件回调
+         //  原生回调的导出
+             callback sm_moved(pos_x :length , pos_y :length);                                              // 鼠标按住时的移动事件 => TouchArea::moved
+             callback sm_click(pos_x :length , pos_y :length);                                              // 鼠标点击事件 => TouchArea::click
+             callback sm_double-clicked();                                                                  // 鼠标双击事件 => TouchArea::click
+             callback sm_press_down(pos_x :length , pos_y :length , button :PointerEventButton);            // 鼠标任意键按下事件 => TouchArea::moved::pointer-event< event == PointerEventKind.down >
+             callback sm_press_up(pos_x :length , pos_y :length , button :PointerEventButton);              // 鼠标任意键松开事件 => TouchArea::pointer-event< event == PointerEventKind.up >
+             callback sm_mouseMove(pos_x :length , pos_y :length);                                          // 鼠标在控件内移动事件 => TouchArea::pointer-event< event == PointerEventKind.move >
+             callback sm-pointer-event(event :PointerEvent);                                                // 原生pointer-event事件 => TouchArea::pointer-event
+         // 自己添加的事件回调
+             callback sm_stretchEvent(x :length , y :length , width :length , height :length);              // 触发拉伸事件时回调，即便已经将stretch_off设置为false
+             callback sm_moveEvent(x :length , y :length);                                                  // 触发移动事件时回调，即便已经将move_off设置为false
+             callback sm_MouselzEvent(pos_x :length , pos_y :length , zone :string);                        // 当鼠标进入另外一个拉伸项或移动触发阈值时，则会回调
+
+
+     //  外部函数API
+         // 方法定义
+             callback press_updata(pos_x :length , pos_y :length , button :PointerEventButton);             // 鼠标按住触发拉伸或移动事件时，如果控件的大小改变，就可以调用这个方法防止控件乱飞
+
+         // 方法实现
+             press_updata(pos_x , pos_y , button) => {
+                         press_event.press_self_x = pos_x;
+                         press_event.press_self_y = pos_y;
+                         press_event.press_self_right_x = now_width - pos_x;
+                         press_event.press_self_down_y = now_height - pos_y;
+                         press_event.right_x = now_x + now_width;
+                         press_event.down_y = now_y + now_height;
+                         press_event.now_button = button;
+             }
+
+
+    // 内部属性，也就是外部访问不到的属性
+        private property <press_event_struct> press_event :  {
+                press_self_x: 0px,
+                press_self_y: 0px,
+                press_self_right_x: 0px,
+                press_self_down_y: 0px,
+                right_x: 0px,
+                down_y: 0px,
+                now_button: PointerEventButton.other
+        };   // 当鼠标按住控件后就会向里面写入数据
+        private property <stretch_move_xywh_struct> stretch_move_xywh : {
+            x : 0px,
+            y : 0px,
+            width : 0px,
+            height : 0px,
+        };
+        private property <string> now_press;                   // 记录当前进入到了哪个事件的阈值内
+        private property <bool> press_tf : false;              // 记录当前是否有事件在执行
+        private property <MouseCursor> now_cursor :default;    // 绑定属性，当前的鼠标样式。
+        private property <length> global_pos_x;                // 鼠标按下并移动时，记录鼠标相对父组件的x轴坐标
+        private property <length> global_pos_y;                // 鼠标按下并移动时，记录鼠标相对父组件的y轴坐标
+        /*  下面这4个变量只在内部函数的stretch_press用到  */
+        private property <length> hc_x;
+        private property <length> hc_y;
+        private property <length> hc_w;
+        private property <length> hc_h;
+
+
+    // 内部函数
+        function update(pos_x :length , pos_y :length) {
+            if press_tf == false {       // 确保当前没有在执行任何一个事件
+                // 其它操作
+                let hc_now_press = now_press;          // 缓存这个内部属性
+
+                // 左上拉伸
+                if pos_x < stretch_left_up_value[0] && pos_y < stretch_left_up_value[1]{
+                    now_cursor = stretch_left_up_style;
+                    now_press = "left_up";
+                }
+                // 左下拉伸
+                else if pos_x < stretch_left_down_value[0] && pos_y > now_height - stretch_left_down_value[1] {
+                    now_cursor = stretch_left_down_style;
+                    now_press = "left_down";
+                }
+                // 右上拉伸
+                else if pos_x > now_width - stretch_right_up_value[0] && pos_y < stretch_right_up_value[1]{
+                    now_cursor = stretch_right_up_style;
+                    now_press = "right_up";
+                }
+                // 右下拉伸
+                else if pos_x > now_width - stretch_right_down_value[0] && pos_y > now_height - stretch_right_down_value[1] {
+                    now_cursor = stretch_right_down_style;
+                    now_press = "right_down";
+                }
+                // 上拉伸
+                else if pos_y < stretch_up_value {
+                    now_cursor = stretch_up_style;
+                    now_press = "up";
+                }
+                // 下拉伸
+                else if pos_y > now_height - stretch_down_value {
+                    now_cursor = stretch_down_style;
+                    now_press = "down";
+                }
+                // 左拉伸
+                else if pos_x < stretch_left_value {
+                    now_cursor = stretch_left_style;
+                    now_press = "left";
+                }
+                // 右拉伸
+                else if pos_x > now_width - stretch_right_value {
+                    now_cursor = stretch_right_style;
+                    now_press = "right";
+                }
+                // 移动阈值
+                else if ( pos_x >= move_x_value[0] && pos_x <= move_x_value[1] ) || ( move_x_value[0] < 0 && move_x_value[1] < 0){      // 判断鼠标是否在设置的x轴区间内，具体规则看move_x_value这个外部属性的注释
+                    if ( pos_y >= move_y_value[0] && pos_y <= move_y_value[1] ) || ( move_y_value[0] < 0 && move_y_value[1] < 0){      // 判断鼠标是否在设置的y轴区间内，具体规则看move_y_value这个外部属性的注释
+                        now_cursor = move_style;
+                        now_press = "move";
+                    }
+                    else {
+                         now_cursor = default;
+                         now_press = "None";
+                    }
+                }
+                // 什么事件都没有
+                else{
+                   now_cursor = default;
+                   now_press = "None";
+                }
+
+                // 判断是不是进入了另外一个拉伸项或移动事件的触发阈值，是的话则回调这个事件
+                if hc_now_press != now_press {
+                    sm_MouselzEvent(pos_x, pos-y , now_press);
+                }
+
+            }
+       }      //  使用该函数时，pos_x和pos_y对应当前鼠标相对控件的x轴和y轴坐标，这个函数用来刷新当前函数的触发事件阈值
+        function stretch_press(in_x :length , in_y :length , in_w :length , in_h :length){
+            hc_x = in_x;
+            hc_y = in_y;
+            hc_w = in_w;
+            hc_h = in_h;
+
+            // 检测拉伸的大小是否越过最小值以及最大值
+            /*  长度边界处理  */
+            if hc_w < stretch_mini_width && stretch_mini_width_off == true{
+                hc_w = stretch_mini_width;
+                hc_x = now_x;
+            }
+            else if hc_w > stretch_max_width && stretch_max_width_off == true{
+                hc_w = stretch_max_width;
+                hc_x = now_x;
+            }
+            /*  高度边界处理  */
+            if hc_h < stretch_mini_height && stretch_mini_height_off == true{
+                hc_h = stretch_mini_height;
+                hc_y = now_y;
+            }
+            else if hc_h > stretch_max_height && stretch_max_height_off == true{
+                hc_h = stretch_max_height;
+                hc_y = now_y;
+            }
+            /* 最小x轴边界处理 */
+            if hc_x < move_mini_x {
+                hc_x = move_mini_x;
+                hc_w = press_event.right_x - hc_x;
+            }
+
+
+            // 最后处理
+            if stretch_off == true {   // 如果stretch_off外部属性为true
+                now_x = hc_x ;
+                now_y = hc_y ;
+                now_width = hc_w ;
+                now_height = hc_h;
+            }
+
+            sm_stretchEvent(hc_x, hc_y, hc_w, hc_h);        // 最后回调拉伸事件
+
+
+        }  // 通过这个函数，来调整控件的大小，所有拉伸过程计算出的控件的位置以及大小，都会通过这个函数来调整
+        function move_press(x :length , y :length) {
+            hc_x = x;
+            hc_y = y;
+
+            if move_off == true{
+                if hc_x < move_mini_x {
+                    hc_x = move_mini_x
+                }
+                else if hc_x > move_max_x {
+                    hc_x = move_max_x
+                }
+                if hc_y < move_mini_y {
+                    hc_y = move_mini_y
+                }
+                else if hc_y > move_max_y {
+                    hc_y = move_max_y
+                }
+
+                now_x = hc_x;
+                now_y = hc_y ;
+            }
+            sm_moveEvent(x , y);
+        }      // 和上面的sretch_press的作用一样，算好的值就传入这个函数，由这个函数来改变控件的位置
+
+
+
+
+
+    x: now-x;
+    y: now-y;
+    width: now-width;
+    height: now-height;
+    background: rgba(0, 0 , 0 , 0);
+    border-radius :0px;
+
+
+    TouchArea {
+        mouse-cursor: now_cursor;
+        moved => {
+            global_pos_x = self.mouse_x  + now_x;      // 计算算鼠标相对父控件的x轴坐标
+            global_pos_y = self.mouse_y  + now_y;      // 计算鼠标相对父控件的y轴坐标
+            // 拉伸代码块
+            if now_press != "move" && now_press != "None" {
+                if now_press == "left_up"{
+                    stretch_move_xywh.x =  global_pos_x - press_event.press_self_x ;
+                    stretch_move_xywh.y = global_pos_y - press_event.press_self_y;
+                    stretch_move_xywh.width  = press_event.right_x - stretch_move_xywh.x;
+                    stretch_move_xywh.height  = press_event.down_y - stretch_move_xywh.y;
+                }
+                else if  now_press == "left_down"{
+                    stretch_move_xywh.x = global_pos_x - press_event.press_self_x ;
+                    stretch_move_xywh.y = now_y ;
+                    stretch_move_xywh.width = press_event.right_x - stretch_move_xywh.x;
+                    stretch_move_xywh.height = press_event.press_self_down_y + self.mouse_y;
+                }
+                else if  now_press == "right_up"{
+                    stretch_move_xywh.x = now_x ;
+                    stretch_move_xywh.y = global_pos_y - press_event.press_self_y ;
+                    stretch_move_xywh.width = self.mouse_x + press_event.press_self_right_x;
+                    stretch_move_xywh.height = press_event.down_y - stretch_move_xywh.y;
+                }
+                else if now_press == "right_down"{
+                    stretch_move_xywh.x = now_x;
+                    stretch_move_xywh.y = now_y;
+                    stretch_move_xywh.width = global_pos_x - stretch_move_xywh.x + press_event.press_self_right_x;
+                    stretch_move_xywh.height  = global_pos_y - stretch_move_xywh.y + press_event.press_self_down_y;
+                }
+                else if now_press == "up" {
+                    stretch_move_xywh.x = now_x;
+                    stretch_move_xywh.y = global_pos_y - press_event.press_self_y;
+                    stretch_move_xywh.width  = now_width;
+                    stretch_move_xywh.height  = press_event.down_y - stretch_move_xywh.y;
+                }
+                else if now_press == "down" {
+                    stretch_move_xywh.x = now_x;
+                    stretch_move_xywh.y = now_y;
+                    stretch_move_xywh.width = now_width;
+                    stretch_move_xywh.height = global_pos_y - stretch_move_xywh.y + press_event.press_self_down_y;
+                }
+                else if now_press == "left" {
+                    stretch_move_xywh.x = global_pos_x - press_event.press_self_x;
+                    stretch_move_xywh.y = now_y;
+                    stretch_move_xywh.width  = press_event.right_x - stretch_move_xywh.x;
+                    stretch_move_xywh.height  = now_height;
+                }
+                else if now_press == "right" {
+                    stretch_move_xywh.x = now_x;
+                    stretch_move_xywh.y = now_y;
+                    stretch_move_xywh.width  = global_pos_x + press_event.press_self_right_x - stretch_move_xywh.x;
+                    stretch_move_xywh.height  = now_height;
+                }
+                stretch_press(stretch_move_xywh.x , stretch_move_xywh.y , stretch_move_xywh.width , stretch_move_xywh.height)
+            }
+
+            // 移动代码块
+            else if  now_press == "move" {
+                if press_event.now_button == move_button {                  // 判断当前鼠标按下的按键是不是设置的 move-button 属性
+                    move_press(
+                        global_pos_x - press_event.press_self_x ,
+                        global_pos_y - press_event.press_self_y
+                    )
+                }
+            }
+            // 什么事件都没有触发的代码块
+            else {
+                 stretch_move_xywh.x = now_x;
+                 stretch_move_xywh.y = now_y;
+                 stretch_move_xywh.width = now_width;
+                 stretch_move_xywh.height  = now_height;
+            }
+
+            sm_moved(self.mouse_x , self.mouse_y);
+        }
+
+
+        clicked => {  sm_click(self.mouse-x , self.mouse-y);  }
+
+
+        double-clicked => { sm_double-clicked(); }
+
+
+        pointer-event(event) => {
+            let mouse_x = self.mouse-x;      // 缓存self.mouse-x , 鼠标相对于控件的x轴坐标;
+            let mouse_y = self.mouse-y;      // 缓存self.mouse-y , 鼠标相对于控件的y轴坐标
+
+            if event.kind == PointerEventKind.down {
+                press_tf = true;
+                press_updata(mouse_x , mouse_y , event.button);     //  更新动态数据
+                sm_press_down(mouse-x , mouse_y , event.button);
+            }
+
+
+            else if event.kind == PointerEventKind.up {
+                press_tf = false;
+                update(mouse_x, mouse_y);
+                sm_press_up(self.mouse-x , mouse_y, event.button);
+            }
+
+
+            else if event.kind == PointerEventKind.move {
+                update(mouse_x, mouse_y);
+                sm_mouseMove(mouse-x , mouse-y);
+            }
+
+            sm-pointer-event(event);
+        }
+    }
+}
