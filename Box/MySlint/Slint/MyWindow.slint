@@ -1,17 +1,17 @@
 // ============================================================================
 // 无边框 + 背景透明 + 模糊 —— 窗口模板（封装层）
 //
-// 三件事分别由谁负责：
-//   1. 无边框        -> Window.no-frame: true                     （Slint 跨平台）
-//   2. 背景透明      -> Window.background: transparent            （Slint + winit/DWM）
-//   3. 模糊/毛玻璃   -> Rust 侧 DWM 亚克力（window_effect.rs）
-//   4. 拖动 / 缩放    -> WindowMoveArea / Window.resize-border-width（Slint 原生）
+//   * 无边框      -> Window.no-frame: true
+//   * 背景透明    -> Window.background: transparent
+//   * 模糊        -> Rust 侧 DWM 材质（window_effect.rs）
+//   * 拖动/双击/缩放 -> Windows 原生（window_native.rs，WM_NCHITTEST -> HTCAPTION）
+//
+// 拖动区 = 高 `title-bar-height` 的一条带，右侧再挖掉 `drag-exclude-right`
+// 那么宽。拖动区之外 Slint 侧没有任何拖动实现，所以不会出现“排除了还能拖”。
 //
 // 对外配置全部集中在 WindowStyle 这个 global 里：
-//   * main.slint 里：init => { WindowStyle.opacity = 0.6; ... }
-//   * Rust 里     ：ui.global::<WindowStyle>().set_opacity(0.6);
-// 用 global 而不是组件属性，是因为「基组件（MyWindow）上声明的属性
-// 不会出现在生成出来的 Rust API 里」，而 global 两侧都能访问。
+//   * main.slint 里：init => { WindowStyle.enable-drag = false; ... }
+//   * Rust 里     ：ui.global::<WindowStyle>().set_enable_drag(false);
 // ============================================================================
 
 
@@ -24,71 +24,147 @@ export enum Backdrop {
     tabbed,    // 标签页材质，Windows 11
 }
 
-
+// API 方法
 export global WindowStyle {
-    in-out property <length> resize-border-width : 6px;   // 无边框窗口的边缘缩放热区（逻辑像素）。由 winit 后端处理。
+    // ---- 外观 ----
+        in-out property <float> opacity: 0.45;                      // 面板背景不透明度：0 = 完全透明，1 = 完全不透明。
+        in-out property <color> background: #1c1c20;             // 面板基色。实际背景 = background 取 opacity 作为 alpha。
+        in-out property <Backdrop> backdrop: Backdrop.none;     // 背景模糊材质，见 Backdrop。
+        in-out property <length> corner-radius: 8px;               // 面板圆角。Windows 11 的 DWM 圆角固定在 ~8px，建议保持 8px。
+        in-out property <string> window-title: "无边框窗口";         // 左上角标签文字。
 
-    /// 面板背景不透明度：0 = 完全透明，1 = 完全不透明。
-    /// 越小，窗口后面的桌面透出来越多、模糊越明显。
-    in-out property <float> opacity: 0.45;
+    // ---- 拖动识别区 ----
+        in-out property <length> title-bar-height: 36px;      // 拖动识别区的高度（也是标题栏的视觉高度）。
+        /// 这块区域**绝对不参与拖动**，按钮可以正常点击。
+        in-out property <length> drag-exclude-right: 0px;
 
-    /// 面板基色。实际背景 = panel-color 取 opacity 作为 alpha。
-    in-out property <color> background: #1c1c20;
+    // ---- 交互开关 ----
+        in-out property <bool> move_tf: true;                               // 是否允许按住标题栏拖动窗口。
+        in-out property <bool> enable-double-click-fullscreen: true;        // 是否允许双击标题栏最大化 / 还原。
+        in-out property <bool> enable-resize: true;                         // 是否允许拖窗口边缘缩放。
+        in-out property <length> resize-border-width: 6px;                  // 边缘缩放热区宽度（enable-resize 为 true 时生效）。
 
-    /// 背景模糊材质，见 Backdrop。
-    in-out property <Backdrop> backdrop: Backdrop.acrylic;
+    // ---- 窗口状态 ----
+        in-out property <bool> window_qp: false;        // true = 最大化（和双击标题栏一样），false = 恢复。
+        in-out property <bool> window_mini: false;      // true = 最小化到任务栏，false = 恢复。
+        in-out property <bool> window_close: false;     // false = 窗口正常；设为 true 立即关闭窗口并结束事件循环。
 
-    /// 标题栏高度 = 拖动识别区高度（也是关闭按钮的垂直基准）。
-    in-out property <length> title-bar-height: 36px;
+    // ---- 尺寸限制（拉伸窗口时生效）----
+        in-out property <length> stretch_mini_width: 0px;          // 拉伸时的最小宽度。0 表示基本不限制（实际按 10px 处理）。
+        in-out property <length> stretch_mini_height: 0px;         // 拉伸时的最小高度。0 表示基本不限制（实际按 10px 处理）。
+        in-out property <length> stretch_max_width: 600000000px;         // 拉伸时的最大宽度。
+        in-out property <length> stretch_max_height: 2000000px;    // 拉伸时的最大高度。
 
-    /// 左上角标签文字。
-    in-out property <string> window-title: "无边框窗口";
+    // 内部变量
+        in-out property <bool> enable-resize_hc;        // 用来缓存 enable-resize 这个API属性的值
 
-    /// 面板圆角。Windows 11 的 DWM 圆角固定在 ~8px，
-    /// 这里改大会出现「DWM 圆角 + 面板圆角」两套，建议保持 8px。
-    in-out property <length> corner-radius: 8px;
-
-    /// 运行时切换 Backdrop 时通知 Rust 重新设置 DWM 材质。
-    /// 用户不需要手动调用。
-    callback backdrop-changed(Backdrop);
-
-    // 赋值即生效：WindowStyle.backdrop = Backdrop.mica;
-    changed backdrop => {
-        backdrop-changed(backdrop);
-    }
+    // ---- 内部回调（不需要调用）----
+        /// 材质变化 -> Rust 重新设置 DWM 材质。
+        callback backdrop-changed(Backdrop);
+        /// 窗口状态变化 -> Rust 操作窗口：最大化 / 最小化。
+        callback maximize-requested(bool);
+        callback minimize-requested(bool);
+        /// 标题栏拖动层请求 -> Rust 启动系统原生的窗口移动循环。
+        callback window-drag-requested();
+        /// 缩放开关变化 -> Rust 同步给原生窗口过程。
+        callback resize-enabled-changed(bool);
+        /// window_close 设为 true -> Rust 关闭窗口。
+        callback close-window-requested();
+        changed backdrop => {
+            backdrop-changed(backdrop);
+        }
+        changed window_qp => {
+            maximize-requested(window_qp);
+            if window_qp == true {
+                enable-resize_hc = enable-resize;
+                enable-resize = false;
+            } else {
+                enable-resize = enable-resize_hc;
+            }
+        }
+        changed window_mini => {
+            minimize-requested(window_mini);
+        }
+        changed enable-resize => {
+            resize-enabled-changed(enable-resize);
+        }
+        changed window_close => {
+            if window_close {
+                close-window-requested();
+            }
+        }
 }
 
-
+// 继承窗口
 export component MyWindow inherits Window {
     no-frame: true;
     background: transparent;
 
+    // 关闭拉伸时把热区设成 0，Slint 侧也不会再启动自己的缩放逻辑。
+    resize-border-width: WindowStyle.enable-resize ? WindowStyle.resize-border-width : 0px;
 
-    // 无边框窗口的边缘缩放热区（逻辑像素）。由 winit 后端处理，不需要写 Win32。
-    resize-border-width: WindowStyle.resize-border-width;
+    // 系统侧状态变化（比如用户从任务栏把窗口还原、双击标题栏最大化）同步回 API。
+    changed maximized => {
+        WindowStyle.window_qp = self.maximized;
+    }
+    changed minimized => {
+        WindowStyle.window_mini = self.minimized;
+    }
+
+    // 尺寸限制：Slint 的 winit 后端会把它翻译成 winit 的
+    // set_min_inner_size / set_max_inner_size，所以拖边缘、系统吸附、
+    // 程序里 set_size 都会被约束住。
+    min-width: WindowStyle.stretch_mini_width;
+    min-height: WindowStyle.stretch_mini_height;
+    max-width: WindowStyle.stretch_max_width;
+    max-height: WindowStyle.stretch_max_height;
 
     // 面板铺满整个窗口。
     // 关键点：背景必须是半透明的（alpha < 1），否则看不见窗口后面的模糊。
     panel := Rectangle {
         background: WindowStyle.background.with-alpha(WindowStyle.opacity);
-        border-radius: WindowStyle.corner-radius;
-        border-width: 1px;
+        // 最大化（含 Aero Snap 贴顶）或全屏时方角、无边框，和系统原生窗口一致；
+        // 否则窗口四周会露出透明缺口。
+        border-radius: root.maximized ? 0px : WindowStyle.corner-radius;
+        border-width: root.maximized ? 0px : 1px;
         border-color: rgba(255, 255, 255, 0.10);
         clip: true;
 
         VerticalLayout {
-            // ---- 标题栏：高度由 API 控制，整条都是拖动区 ----
+            // ---- 标题栏：视觉高度 = 拖动识别高度 ----
             Rectangle {
                 height: WindowStyle.title-bar-height;
                 background: transparent;
 
-                // 原生拖动：交给系统，所以 Aero Snap、双击最大化、
-                // 键盘/多显示器拖动都是系统行为。
-                WindowMoveArea { }
+                // 拖动层：放在标题栏的最底层。
+                // 用户写在 MainWindow 里的按钮等控件在这个层之上，会优先收到鼠标事件，
+                // 所以标题栏上的按钮可以正常交互；只有没被控件挡住的地方才会拖动窗口。
+                TouchArea {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width - WindowStyle.drag-exclude-right;
+                    height: parent.height;
+
+                    // 按下左键就启动系统原生的移动循环（和系统标题栏一样，无阈值、跟手）
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.down
+                            && event.button == PointerEventButton.left
+                            && WindowStyle.move_tf {
+                            WindowStyle.window-drag-requested();
+                        }
+                    }
+
+                    // 双击标题栏最大化 / 还原
+                    double-clicked => {
+                        if WindowStyle.enable-double-click-fullscreen {
+                            WindowStyle.window_qp = !root.maximized;
+                        }
+                    }
+                }
 
                 HorizontalLayout {
                     padding-left: 14px;
-                    padding-right: 46px;   // 给右上角关闭按钮留位置
+                    padding-right: WindowStyle.drag-exclude-right;
                     Text {
                         text: WindowStyle.window-title;
                         color: rgba(255, 255, 255, 0.88);

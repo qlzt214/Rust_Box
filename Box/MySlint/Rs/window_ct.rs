@@ -1,14 +1,12 @@
 // ============================================================================
-// 无边框窗口：创建 + 透明/模糊效果 + 关闭回调
+// 无边框窗口：创建 + 透明/模糊效果 + 原生标题栏行为 + 关闭回调
 //
-// 拖动和边缘缩放都不在这里做：
-//   * 拖动 -> Slint 的 WindowMoveArea（fz.slint）
-//   * 缩放 -> Slint 的 Window.resize-border-width（fz.slint）
-// 这样 Aero Snap、双击最大化、多显示器、键盘移动都是系统原生行为。
+//   * 拖动 / 双击最大化 -> Windows 原生（window_native.rs，WM_NCHITTEST -> HTCAPTION）
+//   * 边缘缩放          -> Slint 的 Window.resize-border-width
+//   * 透明 / 模糊       -> window_effect.rs（DWM 材质）
 //
-// 视觉参数（透明度 / 模糊材质 / 标题栏高度 / 标签）由 fz.slint 的
-// `WindowStyle` 这个 global 提供，Rust 侧通过
-// `ui.global::<WindowStyle>()` 读写。
+// 视觉参数（透明度 / 模糊材质 / 标题栏高度 / 标签）由 MyWindow.slint 的
+// `WindowStyle` 这个 global 提供，Rust 侧通过 `ui.global::<WindowStyle>()` 读写。
 // ============================================================================
 
 use crate::{Backdrop, MainWindow, WindowStyle};
@@ -19,6 +17,10 @@ mod window_size;
 #[cfg(target_os = "windows")]
 #[path = "window_effect.rs"]
 mod window_effect;
+
+#[cfg(target_os = "windows")]
+#[path = "window_native.rs"]
+mod window_native;
 
 use slint::ComponentHandle;
 
@@ -41,6 +43,28 @@ pub fn new_MainWindow() -> Result<MainWindow, slint::PlatformError> {
         }
     });
 
+    // WindowStyle.window_close 设为 true -> 关闭窗口（跨平台，走 Slint 的 hide）
+    {
+        let weak = ui.as_weak();
+        ui.global::<WindowStyle>().on_close_window_requested(move || {
+            if let Some(ui) = weak.upgrade() {
+                // hide 会释放窗口强引用；作为唯一窗口时事件循环随之退出
+                let _ = ui.hide();
+            }
+        });
+    }
+
+    // 如果在 Slint 的 init 里就把 window_close 设成了 true（那时 Rust 回调还没注册），
+    // 这里补一次关闭；用 0ms 定时器是因为 main 里的 ui.run() 会先 show() 再跑事件循环。
+    if ui.global::<WindowStyle>().get_window_close() {
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(std::time::Duration::from_millis(0), move || {
+            if let Some(ui) = weak.upgrade() {
+                let _ = ui.hide();
+            }
+        });
+    }
+
     // 运行时改 WindowStyle.backdrop 时，Slint 会回调这里重新设置 DWM 材质
     #[cfg(target_os = "windows")]
     {
@@ -48,6 +72,48 @@ pub fn new_MainWindow() -> Result<MainWindow, slint::PlatformError> {
         ui.global::<WindowStyle>().on_backdrop_changed(move |backdrop| {
             if let Some(ui) = weak.upgrade() {
                 imp::reapply_backdrop(&ui, backdrop);
+            }
+        });
+    }
+
+    // 标题栏拖动层请求 -> 启动系统原生窗口移动
+    #[cfg(target_os = "windows")]
+    {
+        let weak = ui.as_weak();
+        ui.global::<WindowStyle>().on_window_drag_requested(move || {
+            if let Some(ui) = weak.upgrade() {
+                imp::start_window_drag(&ui);
+            }
+        });
+    }
+
+    // 缩放开关 -> 同步给原生窗口过程
+    #[cfg(target_os = "windows")]
+    ui.global::<WindowStyle>()
+        .on_resize_enabled_changed(|enabled| {
+            window_native::set_resize_enabled(enabled);
+        });
+
+    // 窗口状态：window_qp / window_mini 变化 -> 实际最大化 / 最小化
+    {
+        let weak = ui.as_weak();
+        ui.global::<WindowStyle>().on_maximize_requested(move |want| {
+            if let Some(ui) = weak.upgrade() {
+                let window = ui.window();
+                if window.is_maximized() != want {
+                    window.set_maximized(want);
+                }
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.global::<WindowStyle>().on_minimize_requested(move |want| {
+            if let Some(ui) = weak.upgrade() {
+                let window = ui.window();
+                if window.is_minimized() != want {
+                    window.set_minimized(want);
+                }
             }
         });
     }
@@ -82,6 +148,7 @@ fn schedule_setup(weak: slint::Weak<MainWindow>) {
 #[cfg(target_os = "windows")]
 mod imp {
     use super::window_effect;
+    use super::window_native;
     use super::{Backdrop, MainWindow, WindowStyle};
     use i_slint_backend_winit::WinitWindowAccessor;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -95,8 +162,10 @@ mod imp {
         let done = Rc::new(Cell::new(false));
         let done2 = done.clone();
 
-        // 材质是 Slint 侧配置的（main.slint 的 init 里写的），这里读出来用
-        let backdrop = ui.global::<WindowStyle>().get_backdrop();
+        // 材质与缩放开关都是 Slint 侧配置的（main.slint 的 init 里写的），这里读出来用
+        let style = ui.global::<WindowStyle>();
+        let backdrop = style.get_backdrop();
+        let enable_resize = style.get_enable_resize();
 
         ui.window().with_winit_window(move |winit_window| {
             let Some(hwnd) = hwnd_of(winit_window) else {
@@ -105,8 +174,26 @@ mod imp {
 
             // 透明已经由 Slint/winit 打开，这里只加模糊 + 圆角
             window_effect::apply(hwnd, backdrop);
+
+            // 关闭拉伸时，抑制边缘的原生缩放命中
+            window_native::install(hwnd);
+            window_native::set_resize_enabled(enable_resize);
+
             done2.set(true);
         });
+
+        // 窗口已经建好了，把 init 里写的初始窗口状态应用上
+        // （init 时 Rust 的回调还没注册，那里触发的 maximize-requested 会丢）
+        if done.get() {
+            let want_maximized = ui.global::<WindowStyle>().get_window_qp();
+            if ui.window().is_maximized() != want_maximized {
+                ui.window().set_maximized(want_maximized);
+            }
+            let want_minimized = ui.global::<WindowStyle>().get_window_mini();
+            if ui.window().is_minimized() != want_minimized {
+                ui.window().set_minimized(want_minimized);
+            }
+        }
 
         done.get()
     }
@@ -120,6 +207,15 @@ mod imp {
         });
     }
 
+    /// 标题栏拖动层按下并移动后调用：启动系统原生的窗口移动循环。
+    /// winit 的 drag_window 会发 WM_NCLBUTTONDOWN(HTCAPTION)，
+    /// 所以拖动、Aero Snap、从最大化拖出还原都是系统原生行为。
+    pub fn start_window_drag(ui: &MainWindow) {
+        ui.window().with_winit_window(|winit_window| {
+            let _ = winit_window.drag_window();
+        });
+    }
+
     fn hwnd_of(winit_window: &impl HasWindowHandle) -> Option<HWND> {
         let handle = winit_window.window_handle().ok()?;
         let RawWindowHandle::Win32(h) = handle.as_raw() else {
@@ -128,4 +224,9 @@ mod imp {
         Some(HWND(h.hwnd.get() as *mut core::ffi::c_void))
     }
 }
+
+
+
+
+
 

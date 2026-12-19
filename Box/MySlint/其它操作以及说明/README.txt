@@ -6,6 +6,7 @@
     模板代码              : 一些重复的代码的模板但又不好封装，避免重复编写
 }
 
+
 /* ---------------------------------------------------描述各个模块的作用-------------------------------------- */
 Slint {
     stretch_move.slint              : 一个提供了控件的移动和拉伸的模块
@@ -19,6 +20,9 @@ Rs {
     }
     只在Rs内部被依赖文件 {
         window_effect.rs {
+            window_ct.rs
+        }
+        window_native.rs {
             window_ct.rs
         }
     }
@@ -72,7 +76,6 @@ Rs {
 
 /* ---------------------------------------------总toml依赖代码------------------------------------------ */
 
-
 [dependencies]
 slint = { version = "=1.19.0", features = ["renderer-femtovg-wgpu"] }
 display-info = "0.5.7"
@@ -85,7 +88,10 @@ windows = { version = "0.58", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",
+    "Win32_UI_Shell",
+    "Win32_UI_HiDpi",
 ] }
 
 

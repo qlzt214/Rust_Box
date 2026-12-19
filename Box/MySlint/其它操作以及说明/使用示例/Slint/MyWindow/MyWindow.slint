@@ -11,38 +11,5 @@ export component MainWindow inherits MyWindow {
     // 根组件自己的回调 -> Rust 侧 ui.on_quit(...)
     callback quit();
 
-    preferred-width: 900px;
-    preferred-height: 900px;
 
-    // ---- 初始化窗口样式 ----
-    init => {
-        WindowStyle.resize-border-width = 10px;
-        WindowStyle.opacity = 0.3;              // 越接近 0 越透明、模糊越明显
-        WindowStyle.backdrop = Backdrop.none; // 模糊材质
-        WindowStyle.title-bar-height = 40px;     // 拖动识别区高度
-        WindowStyle.window-title = "无边框 · 透明 · 模糊";
-        WindowStyle.background = rgb(225,225,225);  // 窗口背景颜色
-    }
-
-    // ---- 关闭按钮：叠在模板标题栏右侧 ----
-    Rectangle {
-        x: parent.width - 42px;
-        y: (WindowStyle.title-bar-height - 24px) / 2;
-        width: 30px;
-        height: 24px;
-        border-radius: 6px;
-        background: close-touch.has-hover ? rgba(232, 17, 35, 0.85) : transparent;
-
-        Text {
-            text: "×";
-            color: rgba(255, 255, 255, 0.92);
-            font-size: 17px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
-
-        close-touch := TouchArea {
-            clicked => { root.quit(); }
-        }
-    }
 }
