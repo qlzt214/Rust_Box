@@ -1,0 +1,4 @@
+各个Rs_Box模块封装的作用 {
+    Kye_sound.rs : 用来监听键盘事件
+    TJIO.rs : 封装了关于磁盘IO的方法，json格式也支持。
+}
