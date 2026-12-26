@@ -52,6 +52,7 @@ export global WindowStyle {
         in-out property <bool> window_close: false;     // false = 窗口正常；设为 true 立即关闭窗口并结束事件循环。
         in-out property <bool> half_close: false;       // true = 窗口隐藏到后台（进程继续运行），false = 窗口显示回来。 同时，任务栏上的图标也会消失。
         in-out property <bool> icon_tf: true;           // true = 显示任务栏图标；false = 不显示任务栏图标（目前仅 Windows 生效）。half_close 隐藏窗口时优先级更高。
+        in-out property <bool> up_tf: false;            // true = 窗口置顶（覆盖其它未置顶窗口）；false = 恢复普通窗口层级。
 
     // ---- 尺寸限制（拉伸窗口时生效）----
         in-out property <length> stretch_mini_width: 0px;          // 拉伸时的最小宽度。0 表示基本不限制（实际按 10px 处理）。
@@ -116,6 +117,9 @@ export component MyWindow inherits Window {
 
     // 关闭拉伸时把热区设成 0，Slint 侧也不会再启动自己的缩放逻辑。
     resize-border-width: WindowStyle.enable-resize ? WindowStyle.resize-border-width : 0px;
+
+    // 置顶：Window.always-on-top 会由 Slint/winit 映射到各平台的窗口层级。
+    always-on-top: WindowStyle.up_tf;
 
     // 系统侧状态变化（比如用户从任务栏把窗口还原、双击标题栏最大化）同步回 API。
     changed maximized => {

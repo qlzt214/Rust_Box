@@ -27,6 +27,7 @@ use slint::ComponentHandle;
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use i_slint_backend_winit::WinitWindowAccessor;
+use i_slint_backend_winit::winit::window::WindowLevel;
 
 /// 窗口逻辑尺寸（DIP）。无边框窗口的尺寸 = 面板尺寸。
 pub const WINDOW_WIDTH: f32 = 640.0;
@@ -103,6 +104,7 @@ fn apply_half_close(ui: &MainWindow, hide: bool) {
         if was_maximized {
             restore_maximized_after_show(ui.as_weak(), 300);
         }
+        reapply_up_tf_after_show(ui.as_weak(), 300);
     }
 }
 
@@ -129,6 +131,31 @@ fn restore_maximized_after_show(weak: slint::Weak<MainWindow>, retries: u32) {
                     restore_maximized_after_show(weak, retries - 1);
                 }
             }
+        }
+    });
+}
+
+/// half_close 后窗口销毁再重建时，Slint 内部缓存的 always-on-top 状态不会自动重新
+/// 应用到新窗口。这里直接通过 winit 按当前 up_tf 重新设置一次窗口层级。
+fn reapply_up_tf_after_show(weak: slint::Weak<MainWindow>, retries: u32) {
+    slint::Timer::single_shot(std::time::Duration::from_millis(10), move || {
+        let Some(ui) = weak.upgrade() else {
+            return;
+        };
+        // 等待期间又被隐藏了，就不要把旧窗口层级套回去。
+        if ui.global::<WindowStyle>().get_half_close() {
+            return;
+        }
+        let up = ui.global::<WindowStyle>().get_up_tf();
+        let applied = ui.window().with_winit_window(|winit_window| {
+            winit_window.set_window_level(if up {
+                WindowLevel::AlwaysOnTop
+            } else {
+                WindowLevel::Normal
+            });
+        });
+        if applied.is_none() && retries > 0 {
+            reapply_up_tf_after_show(weak, retries - 1);
         }
     });
 }
