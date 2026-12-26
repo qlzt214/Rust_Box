@@ -48,6 +48,7 @@ export global WindowStyle {
         in-out property <bool> window_qp: false;        // true = 最大化（和双击标题栏一样），false = 恢复。
         in-out property <bool> window_mini: false;      // true = 最小化到任务栏，false = 恢复。
         in-out property <bool> window_close: false;     // false = 窗口正常；设为 true 立即关闭窗口并结束事件循环。
+        in-out property <bool> half_close: false;       // true = 窗口隐藏到后台（进程继续运行），false = 窗口显示回来。 同时，任务栏上的图标也会消失。
 
     // ---- 尺寸限制（拉伸窗口时生效）----
         in-out property <length> stretch_mini_width: 0px;          // 拉伸时的最小宽度。0 表示基本不限制（实际按 10px 处理）。
@@ -70,6 +71,8 @@ export global WindowStyle {
         callback resize-enabled-changed(bool);
         /// window_close 设为 true -> Rust 关闭窗口。
         callback close-window-requested();
+        /// half_close 变化 -> Rust 隐藏 / 显示窗口。
+        callback half-close-changed(bool);
         changed backdrop => {
             backdrop-changed(backdrop);
         }
@@ -92,6 +95,9 @@ export global WindowStyle {
             if window_close {
                 close-window-requested();
             }
+        }
+        changed half_close => {
+            half-close-changed(half_close);
         }
 }
 

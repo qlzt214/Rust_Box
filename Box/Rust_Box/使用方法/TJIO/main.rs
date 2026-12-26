@@ -38,10 +38,11 @@ fn main() {
                     Err(e) => { 2 }
                 };
                 println!("{}", number_port);   // 输出 : 8080
-         // 关于写入
+        // 关于写入
             let mut json : HashMap<i32 , String> = [
                 (1 , "你好".to_string()),
                 (2 , "世界".to_string())
             ].into_iter().collect();
-            TJIO::write_json(true , json , "E:\\Rust\\rust_project\\Windows启动器\\project\\src\\Box\\Rust_Box\\使用方法\\TJIO\\写入测试.json");
+           // TJIO::write_json(true , json , "E:\\Rust\\rust_project\\Windows启动器\\project\\src\\Box\\Rust_Box\\使用方法\\TJIO\\写入测试.json");
+           //
 }

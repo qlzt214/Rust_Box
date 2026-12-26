@@ -4,6 +4,7 @@
 //   * 拖动 / 双击最大化 -> Windows 原生（window_native.rs，WM_NCHITTEST -> HTCAPTION）
 //   * 边缘缩放          -> Slint 的 Window.resize-border-width
 //   * 透明 / 模糊       -> window_effect.rs（DWM 材质）
+//   * half_close        -> 隐藏 / 显示窗口（保留事件循环，窗口在后台）
 //
 // 视觉参数（透明度 / 模糊材质 / 标题栏高度 / 标签）由 MyWindow.slint 的
 // `WindowStyle` 这个 global 提供，Rust 侧通过 `ui.global::<WindowStyle>()` 读写。
@@ -23,13 +24,125 @@ mod window_effect;
 mod window_native;
 
 use slint::ComponentHandle;
+use std::any::Any;
+use std::cell::{Cell, RefCell};
+use i_slint_backend_winit::WinitWindowAccessor;
 
 /// 窗口逻辑尺寸（DIP）。无边框窗口的尺寸 = 面板尺寸。
 pub const WINDOW_WIDTH: f32 = 640.0;
 pub const WINDOW_HEIGHT: f32 = 420.0;
 
+thread_local! {
+    /// half_close 隐藏窗口期间额外持有的 keep-alive。
+    ///
+    /// Slint 里隐藏最后一个窗口会释放窗口自身的 keep-alive 并退出事件循环；
+    /// 隐藏期间多占一个 keep-alive，事件循环就不会退出，之后才能把窗口再 show 回来。
+    static HALF_CLOSE_KEEPALIVE: RefCell<Option<Box<dyn Any>>> = RefCell::new(None);
+    /// 隐藏前窗口是否处于最大化；窗口重建后 Slint 不会自动把这个状态应用到新窗口。
+    static HALF_CLOSE_MAXIMIZED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Slint 1.19 没有公开的 keep-alive API，这里通过 private_unstable_api 获取 context 的 keep_alive。
+/// 项目锁定 slint =1.19.0，升级 Slint 版本时需要复查这里。
+fn acquire_half_close_keepalive() {
+    HALF_CLOSE_KEEPALIVE.with(|slot| {
+        if slot.borrow().is_none() {
+            if let Ok(ctx) = slint::private_unstable_api::ensure_context() {
+                *slot.borrow_mut() = Some(Box::new(ctx.keep_alive()));
+            }
+        }
+    });
+}
+
+fn release_half_close_keepalive() {
+    // 先取出再 drop，避免在 thread_local 的借用期间触发事件循环退出。
+    let keepalive = HALF_CLOSE_KEEPALIVE.with(|slot| slot.borrow_mut().take());
+    drop(keepalive);
+}
+
+/// 彻底关闭窗口并结束事件循环。
+fn close_session(ui: &MainWindow) {
+    release_half_close_keepalive();
+    let _ = ui.hide();
+    let _ = slint::quit_event_loop();
+}
+
+/// 记录状态并隐藏窗口（供 half_close=true 使用）。
+fn hide_window_for_half_close(ui: &MainWindow) {
+    HALF_CLOSE_MAXIMIZED.with(|m| m.set(ui.window().is_maximized()));
+    let _ = ui.hide();
+}
+
+/// half_close：true 隐藏窗口（保留事件循环），false 显示回来。
+fn apply_half_close(ui: &MainWindow, hide: bool) {
+    if hide {
+        acquire_half_close_keepalive();
+        if ui.window().is_visible() {
+            hide_window_for_half_close(ui);
+        } else {
+            // 窗口还没显示（比如在 main 的 ui.run() 之前就设置了 half_close = true）：
+            // 等 run() 里的 show() 执行完再隐藏。
+            let weak = ui.as_weak();
+            slint::Timer::single_shot(std::time::Duration::from_millis(0), move || {
+                if let Some(ui) = weak.upgrade() {
+                    if ui.global::<WindowStyle>().get_half_close() {
+                        hide_window_for_half_close(&ui);
+                    } else {
+                        release_half_close_keepalive();
+                    }
+                }
+            });
+        }
+    } else {
+        let was_maximized = HALF_CLOSE_MAXIMIZED.with(|m| m.replace(false));
+        let _ = ui.show();
+        release_half_close_keepalive();
+        // 隐藏时原生窗口可能已被销毁；等 show 后新窗口建好，重新套上 DWM 材质 / 圆角 / 原生缩放开关。
+        #[cfg(target_os = "windows")]
+        schedule_setup(ui.as_weak());
+        if was_maximized {
+            restore_maximized_after_show(ui.as_weak(), 300);
+        }
+    }
+}
+
+/// half_close 隐藏时窗口被销毁，show 后窗口重建；
+/// Slint 的 winit 后端不会自动把 maximized 重新应用到新窗口，这里等窗口就绪后强制刷新一次。
+fn restore_maximized_after_show(weak: slint::Weak<MainWindow>, retries: u32) {
+    slint::Timer::single_shot(std::time::Duration::from_millis(10), move || {
+        let Some(ui) = weak.upgrade() else {
+            return;
+        };
+        // 如果在等待期间又隐藏了，就不恢复了。
+        if ui.global::<WindowStyle>().get_half_close() {
+            return;
+        }
+        match ui.window().with_winit_window(|w| w.is_maximized()) {
+            Some(true) => {} // 新窗口已经最大化了
+            Some(false) => {
+                // 先 false 再 true，绕过 Slint 内部缓存的 maximized 状态，让 winit 真正应用。
+                ui.window().set_maximized(false);
+                ui.window().set_maximized(true);
+            }
+            None => {
+                if retries > 0 {
+                    restore_maximized_after_show(weak, retries - 1);
+                }
+            }
+        }
+    });
+}
+
 /// 创建并配置无边框透明窗口。
 pub fn new_MainWindow() -> Result<MainWindow, slint::PlatformError> {
+    // half_close 隐藏时希望能真正释放原生窗口和渲染资源（省内存）：
+    // Slint 1.19 的 winit 后端默认 hide() 只是 set_visible(false)；
+    // 设置这个内部环境变量后 hide() 会销毁原生窗口并 suspend 渲染器，show() 时再重建。
+    // 必须在创建任何窗口之前设置；未来 Slint 若不再识别它，也只是退回“只隐藏”，不影响功能。
+    unsafe {
+        std::env::set_var("SLINT_DESTROY_WINDOW_ON_HIDE", "1");
+    }
+
     let ui = MainWindow::new()?;
 
     // 关闭按钮（main.slint 里根组件声明的 callback quit()）
@@ -37,8 +150,7 @@ pub fn new_MainWindow() -> Result<MainWindow, slint::PlatformError> {
         let weak = ui.as_weak();
         move || {
             if let Some(ui) = weak.upgrade() {
-                // hide 会释放窗口强引用；作为唯一窗口时事件循环随之退出
-                let _ = ui.hide();
+                close_session(&ui);
             }
         }
     });
@@ -48,8 +160,17 @@ pub fn new_MainWindow() -> Result<MainWindow, slint::PlatformError> {
         let weak = ui.as_weak();
         ui.global::<WindowStyle>().on_close_window_requested(move || {
             if let Some(ui) = weak.upgrade() {
-                // hide 会释放窗口强引用；作为唯一窗口时事件循环随之退出
-                let _ = ui.hide();
+                close_session(&ui);
+            }
+        });
+    }
+
+    // half_close：true 隐藏窗口到后台，false 显示回来（保持事件循环存活）
+    {
+        let weak = ui.as_weak();
+        ui.global::<WindowStyle>().on_half_close_changed(move |hide| {
+            if let Some(ui) = weak.upgrade() {
+                apply_half_close(&ui, hide);
             }
         });
     }
@@ -60,9 +181,14 @@ pub fn new_MainWindow() -> Result<MainWindow, slint::PlatformError> {
         let weak = ui.as_weak();
         slint::Timer::single_shot(std::time::Duration::from_millis(0), move || {
             if let Some(ui) = weak.upgrade() {
-                let _ = ui.hide();
+                close_session(&ui);
             }
         });
+    }
+
+    // 同理：init 里就把 half_close 设成 true 的话，等 run() show 之后再隐藏。
+    if ui.global::<WindowStyle>().get_half_close() {
+        apply_half_close(&ui, true);
     }
 
     // 运行时改 WindowStyle.backdrop 时，Slint 会回调这里重新设置 DWM 材质
