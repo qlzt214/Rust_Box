@@ -3,19 +3,21 @@
 //
 //   * 无边框      -> Window.no-frame: true
 //   * 背景透明    -> Window.background: transparent
-//   * 模糊        -> Rust 侧 DWM 材质（window_effect.rs）
-//   * 拖动/双击/缩放 -> Windows 原生（window_native.rs，WM_NCHITTEST -> HTCAPTION）
+//   * 模糊        -> Windows 使用 Rust 侧 DWM 材质（window_effect.rs）；其他平台仅透明
+//   * 标题栏拖动/双击 -> Slint 标题栏拖动层 + winit drag_window（跨平台）
+//   * 边缘缩放    -> Slint 的 resize-border-width；Windows 上另有原生边缘命中处理
 //
-// 拖动区 = 高 `title-bar-height` 的一条带，右侧再挖掉 `drag-exclude-right`
-// 那么宽。拖动区之外 Slint 侧没有任何拖动实现，所以不会出现“排除了还能拖”。
+// 拖动层 = 高 `title-bar-height` 的一条带，右侧再挖掉 `drag-exclude-right`
+// 那么宽。拖动层声明在标题栏最底层，用户写在 MainWindow 里的控件在它上面，
+// 所以标题栏上的按钮可以正常交互。
 //
 // 对外配置全部集中在 WindowStyle 这个 global 里：
-//   * main.slint 里：init => { WindowStyle.enable-drag = false; ... }
-//   * Rust 里     ：ui.global::<WindowStyle>().set_enable_drag(false);
+//   * main.slint 里：init => { WindowStyle.move_tf = false; ... }
+//   * Rust 里     ：ui.global::<WindowStyle>().set_move_tf(false);
 // ============================================================================
 
 
-// 背景材质。Windows 只提供这几种预设，没有“模糊半径”可以调。
+// 背景材质。仅 Windows（DWM）生效；其他平台目前不会应用这些材质，只有面板自身的透明效果。
 export enum Backdrop {
     none,      // 不启用系统材质，只有透明
     blur,      // 只模糊、不着色
@@ -36,7 +38,7 @@ export global WindowStyle {
     // ---- 拖动识别区 ----
         in-out property <length> title-bar-height: 36px;      // 拖动识别区的高度（也是标题栏的视觉高度）。
         /// 这块区域**绝对不参与拖动**，按钮可以正常点击。
-        in-out property <length> drag-exclude-right: 0px;
+        in-out property <length> drag-exclude-right: 0px;     // 也可以理解为拖动热区的长度，就是右边界与窗口右边界的间隔。
 
     // ---- 交互开关 ----
         in-out property <bool> move_tf: true;                               // 是否允许按住标题栏拖动窗口。
@@ -49,6 +51,7 @@ export global WindowStyle {
         in-out property <bool> window_mini: false;      // true = 最小化到任务栏，false = 恢复。
         in-out property <bool> window_close: false;     // false = 窗口正常；设为 true 立即关闭窗口并结束事件循环。
         in-out property <bool> half_close: false;       // true = 窗口隐藏到后台（进程继续运行），false = 窗口显示回来。 同时，任务栏上的图标也会消失。
+        in-out property <bool> icon_tf: true;           // true = 显示任务栏图标；false = 不显示任务栏图标（目前仅 Windows 生效）。half_close 隐藏窗口时优先级更高。
 
     // ---- 尺寸限制（拉伸窗口时生效）----
         in-out property <length> stretch_mini_width: 0px;          // 拉伸时的最小宽度。0 表示基本不限制（实际按 10px 处理）。
@@ -73,6 +76,8 @@ export global WindowStyle {
         callback close-window-requested();
         /// half_close 变化 -> Rust 隐藏 / 显示窗口。
         callback half-close-changed(bool);
+        /// icon_tf 变化 -> Rust 应用 / 取消任务栏图标。
+        callback icon-tf-changed(bool);
         changed backdrop => {
             backdrop-changed(backdrop);
         }
@@ -98,6 +103,9 @@ export global WindowStyle {
         }
         changed half_close => {
             half-close-changed(half_close);
+        }
+        changed icon_tf => {
+            icon-tf-changed(icon_tf);
         }
 }
 

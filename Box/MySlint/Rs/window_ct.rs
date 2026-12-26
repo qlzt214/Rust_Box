@@ -1,9 +1,9 @@
 // ============================================================================
 // 无边框窗口：创建 + 透明/模糊效果 + 原生标题栏行为 + 关闭回调
 //
-//   * 拖动 / 双击最大化 -> Windows 原生（window_native.rs，WM_NCHITTEST -> HTCAPTION）
-//   * 边缘缩放          -> Slint 的 Window.resize-border-width
-//   * 透明 / 模糊       -> window_effect.rs（DWM 材质）
+//   * 标题栏拖动 / 双击最大化 -> Slint 标题栏拖动层 + winit drag_window（跨平台）
+//   * 边缘缩放          -> Slint 的 Window.resize-border-width；Windows 上另有原生边缘命中处理
+//   * 透明 / 模糊       -> Windows 使用 window_effect.rs 的 DWM 材质；其他平台只有透明
 //   * half_close        -> 隐藏 / 显示窗口（保留事件循环，窗口在后台）
 //
 // 视觉参数（透明度 / 模糊材质 / 标题栏高度 / 标签）由 MyWindow.slint 的
@@ -133,6 +133,38 @@ fn restore_maximized_after_show(weak: slint::Weak<MainWindow>, retries: u32) {
     });
 }
 
+/// 标题栏拖动层按下左键后调用：启动系统原生的窗口移动循环。
+/// winit 的 drag_window 在 X11、Wayland 和 macOS 上都有实现。
+fn start_window_drag(ui: &MainWindow) {
+    ui.window().with_winit_window(|winit_window| {
+        let _ = winit_window.drag_window();
+    });
+}
+
+/// 窗口第一次建好后，把 init 里写的 window_qp / window_mini 应用上。
+/// init 阶段 Rust 回调还没注册；Windows 上 imp::setup 也会做一次，其他平台需要这里补。
+fn schedule_initial_window_state(weak: slint::Weak<MainWindow>, retries: u32) {
+    slint::Timer::single_shot(std::time::Duration::from_millis(10), move || {
+        let Some(ui) = weak.upgrade() else {
+            return;
+        };
+        if ui.window().with_winit_window(|_| ()).is_none() {
+            if retries > 0 {
+                schedule_initial_window_state(weak, retries - 1);
+            }
+            return;
+        }
+        let want_maximized = ui.global::<WindowStyle>().get_window_qp();
+        if ui.window().is_maximized() != want_maximized {
+            ui.window().set_maximized(want_maximized);
+        }
+        let want_minimized = ui.global::<WindowStyle>().get_window_mini();
+        if ui.window().is_minimized() != want_minimized {
+            ui.window().set_minimized(want_minimized);
+        }
+    });
+}
+
 /// 创建并配置无边框透明窗口。
 pub fn new_MainWindow() -> Result<MainWindow, slint::PlatformError> {
     // half_close 隐藏时希望能真正释放原生窗口和渲染资源（省内存）：
@@ -175,6 +207,19 @@ pub fn new_MainWindow() -> Result<MainWindow, slint::PlatformError> {
         });
     }
 
+    // icon_tf：true = 显示任务栏图标，false = 隐藏任务栏图标（仅 Windows；half_close 隐藏时优先级更高）
+    #[cfg(target_os = "windows")]
+    {
+        let weak = ui.as_weak();
+        ui.global::<WindowStyle>().on_icon_tf_changed(move |show| {
+            if let Some(ui) = weak.upgrade() {
+                // half_close 优先级更高：窗口处于后台隐藏状态时，不允许把任务栏图标加回来
+                let show = show && !ui.global::<WindowStyle>().get_half_close();
+                imp::set_taskbar_icon(&ui, show);
+            }
+        });
+    }
+
     // 如果在 Slint 的 init 里就把 window_close 设成了 true（那时 Rust 回调还没注册），
     // 这里补一次关闭；用 0ms 定时器是因为 main 里的 ui.run() 会先 show() 再跑事件循环。
     if ui.global::<WindowStyle>().get_window_close() {
@@ -202,13 +247,12 @@ pub fn new_MainWindow() -> Result<MainWindow, slint::PlatformError> {
         });
     }
 
-    // 标题栏拖动层请求 -> 启动系统原生窗口移动
-    #[cfg(target_os = "windows")]
+    // 标题栏拖动层请求 -> 启动系统原生的窗口移动循环（winit 跨平台）
     {
         let weak = ui.as_weak();
         ui.global::<WindowStyle>().on_window_drag_requested(move || {
             if let Some(ui) = weak.upgrade() {
-                imp::start_window_drag(&ui);
+                start_window_drag(&ui);
             }
         });
     }
@@ -255,6 +299,9 @@ pub fn new_MainWindow() -> Result<MainWindow, slint::PlatformError> {
     #[cfg(target_os = "windows")]
     schedule_setup(ui.as_weak());
 
+    // 应用 init 里可能设置的初始最大化 / 最小化状态（Windows 的 imp::setup 也会应用一次）。
+    schedule_initial_window_state(ui.as_weak(), 300);
+
     Ok(ui)
 }
 
@@ -277,6 +324,7 @@ mod imp {
     use super::window_native;
     use super::{Backdrop, MainWindow, WindowStyle};
     use i_slint_backend_winit::WinitWindowAccessor;
+    use i_slint_backend_winit::winit::platform::windows::WindowExtWindows;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use slint::ComponentHandle;
     use std::cell::Cell;
@@ -292,11 +340,15 @@ mod imp {
         let style = ui.global::<WindowStyle>();
         let backdrop = style.get_backdrop();
         let enable_resize = style.get_enable_resize();
+        let icon_tf = style.get_icon_tf();
 
         ui.window().with_winit_window(move |winit_window| {
             let Some(hwnd) = hwnd_of(winit_window) else {
                 return;
             };
+
+            // 任务栏图标：icon_tf=false 时 skip taskbar；窗口重建（如 half_close 后显示）时也要重新应用
+            winit_window.set_skip_taskbar(!icon_tf);
 
             // 透明已经由 Slint/winit 打开，这里只加模糊 + 圆角
             window_effect::apply(hwnd, backdrop);
@@ -333,12 +385,10 @@ mod imp {
         });
     }
 
-    /// 标题栏拖动层按下并移动后调用：启动系统原生的窗口移动循环。
-    /// winit 的 drag_window 会发 WM_NCLBUTTONDOWN(HTCAPTION)，
-    /// 所以拖动、Aero Snap、从最大化拖出还原都是系统原生行为。
-    pub fn start_window_drag(ui: &MainWindow) {
-        ui.window().with_winit_window(|winit_window| {
-            let _ = winit_window.drag_window();
+    /// 运行时切换任务栏图标：show=true 显示，show=false 不显示。
+    pub fn set_taskbar_icon(ui: &MainWindow, show: bool) {
+        ui.window().with_winit_window(move |winit_window| {
+            winit_window.set_skip_taskbar(!show);
         });
     }
 
