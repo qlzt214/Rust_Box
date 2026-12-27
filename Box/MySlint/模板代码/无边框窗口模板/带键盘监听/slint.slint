@@ -1,0 +1,178 @@
+// ----------------------------- Box工具箱 -------------------------------------
+import { MyWindow, WindowStyle, Backdrop } from "Box/MySlint/Slint/MyWindow.slint";
+import { Varian } from "Box/MySlint/Slint/VariantAnimation.slint";
+import { Button } from "std-widgets.slint";
+// ---------------------------------------------------------------------------
+
+// ---------------------------初始时需要导出的东西------------------------------
+export { WindowStyle, Backdrop } from "Box/MySlint/Slint/MyWindow.slint";
+// ------------------------------------------------------------------------
+
+// 负责管理所有的素材图片
+export global Picture{
+    in-out property <image> square : @image-url("../Box/图片及视频素材/正方形图标.png");
+    in-out property <image> hui_fu : @image-url("../Box/图片及视频素材/恢复窗口图标.png");
+    in-out property <image> mini_window_button : @image-url("../Box/图片及视频素材/最小化图标.png");
+    in-out property <image> close_window_button : @image-url("../Box/图片及视频素材/关闭图标.png");
+}
+
+export component MainWindow inherits MyWindow {
+    callback quit();     // 根组件自己的回调 -> Rust 侧 ui.on_quit(...)
+    preferred-width: 400px;
+    preferred-height: 400px;
+    // 窗口样式V
+        init => {
+            WindowStyle.opacity = 0.0 ;
+            WindowStyle.window-title = "";
+            WindowStyle.resize-border-width = 6px;
+            WindowStyle.backdrop = Backdrop.acrylic;
+        }
+    // 键盘事件回调函数，分别是“按下 , 抬起 , 组合”事件。
+         public function Down_KeySound(event : string){    }
+         public function Up_KeySound(event : string){ }
+         public function Zh_KeySound(event : string){  }
+
+
+    // 创建值回调事件，这里面的变量只负责提供检测绑定的变量是否改变的功能
+        // 创建绑定变量
+            in-out property <bool> z_window_qp : WindowStyle.window_qp;
+        // 绑定的值回调代码块
+            changed z_window_qp => {
+                // 关于全屏按钮的逻辑，根据这个来调整全屏按钮的显示的图标
+                    if WindowStyle.window_qp == true {
+                        qp_button.qp_picture = Picture.hui_fu;
+                    } else {
+                        qp_button.qp_picture = Picture.square;
+                    }
+            }
+
+    // 标题栏按钮
+        // 全屏按钮
+            qp_button := Rectangle {
+                in-out property <float> back : 0.0;
+                in-out property <image> qp_picture : Picture.square;
+                x : root.width - 74px;
+                y : 6px;
+                width: 30px;
+                height: 30px;
+                background: rgba(225,225,225,back);
+                border-radius : 4px;
+                clip : true;
+                Image {
+                    width: parent.width - 13px;
+                    height: parent.height - 13px;
+                    source: qp_picture;
+                }
+                Var := Varian {
+                    value: 0;
+                    duration : 150ms;
+                    click(value) => {
+                        back = value / 100;
+                    }
+                }
+                area := TouchArea {
+                    clicked => {
+                        WindowStyle.window_qp =! WindowStyle.window_qp;
+                    }
+
+                    // 监听鼠标的悬浮与离开
+                    changed has-hover => {
+                        if (area.has-hover) {
+                            Var.value = 40
+                        } else {
+                            Var.value = 0
+                        }
+                    }
+                    pointer-event(event) => {
+                        if (event.kind == PointerEventKind.down) {
+                            Var.value = 60
+                        }
+                    }      // 监听鼠标按下事件
+                }
+            }
+        // 最小化窗口按钮
+            mini_bto := Rectangle {
+                in-out property <float> back : 0.0;
+                x : root.width - 111px;
+                y : 6px;
+                width: 30px;
+                height: 30px;
+                background: rgba(225,225,225,back);
+                border-radius : 4px;
+                clip : true;
+                Image {
+                    width: parent.width - 15px;
+                    height: parent.height - 15px;
+                    source: Picture.mini_window_button;
+                }
+                mini_Var := Varian {
+                    value: 0;
+                    duration : 150ms;
+                    click(value) => {
+                        back = value / 100;
+                    }
+                }
+                mini_area := TouchArea {
+                    clicked => {
+                        WindowStyle.window_mini = true;
+                    }
+
+                    // 监听鼠标的悬浮与离开
+                    changed has-hover => {
+                        if (mini_area.has-hover) {
+                            mini_Var.value = 40
+                        } else {
+                            mini_Var.value = 0
+                        }
+                    }
+                    pointer-event(event) => {
+                        if (event.kind == PointerEventKind.down) {
+                           mini_Var.value = 60
+                        }
+                    }      // 监听鼠标按下事件
+                }
+            }
+        // 关闭窗口按钮
+            close_bto := Rectangle {
+                in-out property <float> back : 0.0;
+                x : root.width - 37px;
+                y : 6px;
+                width: 30px;
+                height: 30px;
+                background: rgba(225,225,225,back);
+                border-radius : 4px;
+                clip : true;
+                Image {
+                    width: parent.width - 5px;
+                    height: parent.height - 5px;
+                    source: Picture.close_window_button;
+                }
+                close_Var := Varian {
+                    value: 0;
+                    duration : 150ms;
+                    click(value) => {
+                        back = value / 100;
+                    }
+                }
+                close_area := TouchArea {
+                    clicked => {
+                        WindowStyle.window_close = true;
+                    }
+
+                    // 监听鼠标的悬浮与离开
+                    changed has-hover => {
+                        if (close_area.has-hover) {
+                            close_Var.value = 40
+                        } else {
+                            close_Var.value = 0
+                        }
+                    }
+                    pointer-event(event) => {
+                        if (event.kind == PointerEventKind.down) {
+                          close_Var.value = 60
+                        }
+                    }      // 监听鼠标按下事件
+                }
+            }
+}
+

@@ -60,6 +60,15 @@ export global WindowStyle {
         in-out property <length> stretch_max_width: 600000000px;         // 拉伸时的最大宽度。
         in-out property <length> stretch_max_height: 2000000px;    // 拉伸时的最大高度。
 
+    // -------API方法---------
+        // ---- 窗口顺序操作（对外方法，一次性动作，不修改 up_tf）----
+            /// 把窗口抬起一次；抬到哪一层由当前 up_tf 决定：
+            /// up_tf=true 时抬到置顶层并覆盖其它置顶窗口；up_tf=false 时只抬到普通层、仍被置顶窗口覆盖。
+            /// 会同时把窗口带到前台；不修改 up_tf。
+            callback now_up_window();
+            /// 把窗口在当前层级内下降一个可见窗口位置；到层底时不动。
+            callback now_down_window();
+
     // 内部变量
         in-out property <bool> enable-resize_hc;        // 用来缓存 enable-resize 这个API属性的值
 

@@ -41,6 +41,12 @@ thread_local! {
     static HALF_CLOSE_KEEPALIVE: RefCell<Option<Box<dyn Any>>> = RefCell::new(None);
     /// 隐藏前窗口是否处于最大化；窗口重建后 Slint 不会自动把这个状态应用到新窗口。
     static HALF_CLOSE_MAXIMIZED: Cell<bool> = const { Cell::new(false) };
+    /// half_close=false 的显示流程是否还在等待窗口重建。
+    static HALF_CLOSE_SHOWING: Cell<bool> = const { Cell::new(false) };
+    /// 显示流程的代号，防止多次显示/隐藏时旧的定时器误清状态。
+    static HALF_CLOSE_SHOW_SEQ: Cell<u64> = const { Cell::new(0) };
+    /// half_close 显示后紧接着调用的 now_up_window 请求（记录调用时的 up_tf），等窗口重建完成后再执行。
+    static PENDING_NOW_UP: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
 /// Slint 1.19 没有公开的 keep-alive API，这里通过 private_unstable_api 获取 context 的 keep_alive。
@@ -95,6 +101,12 @@ fn apply_half_close(ui: &MainWindow, hide: bool) {
             });
         }
     } else {
+        let seq = HALF_CLOSE_SHOW_SEQ.with(|s| {
+            let next = s.get().wrapping_add(1);
+            s.set(next);
+            next
+        });
+        HALF_CLOSE_SHOWING.with(|s| s.set(true));
         let was_maximized = HALF_CLOSE_MAXIMIZED.with(|m| m.replace(false));
         let _ = ui.show();
         release_half_close_keepalive();
@@ -104,7 +116,7 @@ fn apply_half_close(ui: &MainWindow, hide: bool) {
         if was_maximized {
             restore_maximized_after_show(ui.as_weak(), 300);
         }
-        reapply_up_tf_after_show(ui.as_weak(), 300);
+        reapply_up_tf_after_show(ui.as_weak(), 300, seq);
     }
 }
 
@@ -135,15 +147,27 @@ fn restore_maximized_after_show(weak: slint::Weak<MainWindow>, retries: u32) {
     });
 }
 
+/// 结束一次 half_close 的显示流程；只有最新一次显示流程能清掉标志。
+fn finish_half_close_show(seq: u64) {
+    if HALF_CLOSE_SHOW_SEQ.with(|s| s.get()) == seq {
+        HALF_CLOSE_SHOWING.with(|s| s.set(false));
+    }
+}
+
 /// half_close 后窗口销毁再重建时，Slint 内部缓存的 always-on-top 状态不会自动重新
 /// 应用到新窗口。这里直接通过 winit 按当前 up_tf 重新设置一次窗口层级。
-fn reapply_up_tf_after_show(weak: slint::Weak<MainWindow>, retries: u32) {
+fn reapply_up_tf_after_show(weak: slint::Weak<MainWindow>, retries: u32, seq: u64) {
     slint::Timer::single_shot(std::time::Duration::from_millis(10), move || {
+        if HALF_CLOSE_SHOW_SEQ.with(|s| s.get()) != seq {
+            return;
+        }
         let Some(ui) = weak.upgrade() else {
+            finish_half_close_show(seq);
             return;
         };
         // 等待期间又被隐藏了，就不要把旧窗口层级套回去。
         if ui.global::<WindowStyle>().get_half_close() {
+            finish_half_close_show(seq);
             return;
         }
         let up = ui.global::<WindowStyle>().get_up_tf();
@@ -154,8 +178,12 @@ fn reapply_up_tf_after_show(weak: slint::Weak<MainWindow>, retries: u32) {
                 WindowLevel::Normal
             });
         });
-        if applied.is_none() && retries > 0 {
-            reapply_up_tf_after_show(weak, retries - 1);
+        if applied.is_some() {
+            finish_half_close_show(seq);
+        } else if retries > 0 {
+            reapply_up_tf_after_show(weak, retries - 1, seq);
+        } else {
+            finish_half_close_show(seq);
         }
     });
 }
@@ -166,6 +194,84 @@ fn start_window_drag(ui: &MainWindow) {
     ui.window().with_winit_window(|winit_window| {
         let _ = winit_window.drag_window();
     });
+}
+
+/// 立即执行 now_up_window（要求窗口当前已建好且可见）。
+fn apply_now_up_window(ui: &MainWindow, up_window: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        imp::now_up_window(ui, up_window);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        ui.window().with_winit_window(|winit_window| {
+            winit_window.set_window_level(if up_window {
+                WindowLevel::AlwaysOnTop
+            } else {
+                WindowLevel::Normal
+            });
+            // winit 没有单独的 raise 接口；非 Windows 用 focus 做最佳努力抬起，会激活窗口。
+            winit_window.focus_window();
+        });
+    }
+}
+
+/// 当前是否可以立即执行 now_up_window：
+/// 不在 half_close 的显示流程中，且窗口已经建好并可见。
+fn now_up_window_ready(ui: &MainWindow) -> bool {
+    !HALF_CLOSE_SHOWING.with(|s| s.get())
+        && ui
+            .window()
+            .with_winit_window(|w| w.is_visible().unwrap_or(true))
+            .unwrap_or(false)
+}
+
+/// 延迟到窗口重建完成后再执行 now_up_window（针对 half_close 显示后立即调用的场景）。
+fn schedule_pending_now_up(weak: slint::Weak<MainWindow>, retries: u32) {
+    slint::Timer::single_shot(std::time::Duration::from_millis(10), move || {
+        if PENDING_NOW_UP.with(|p| p.get().is_none()) {
+            return;
+        }
+        let Some(ui) = weak.upgrade() else {
+            return;
+        };
+        if now_up_window_ready(&ui) {
+            if let Some(up_window) = PENDING_NOW_UP.with(|p| p.take()) {
+                apply_now_up_window(&ui, up_window);
+            }
+        } else if retries > 0 {
+            schedule_pending_now_up(weak, retries - 1);
+        } else {
+            PENDING_NOW_UP.with(|p| p.set(None));
+        }
+    });
+}
+
+/// now_up_window 的实现：按当前 up_tf 决定抬到置顶层还是普通层，不修改 up_tf。
+/// 如果紧接着 half_close=false 调用，窗口可能还在重建，这里会等窗口就绪后再执行。
+fn now_up_window_action(ui: &MainWindow) {
+    let up_window = ui.global::<WindowStyle>().get_up_tf();
+    PENDING_NOW_UP.with(|p| p.set(Some(up_window)));
+    if now_up_window_ready(ui) {
+        if let Some(target) = PENDING_NOW_UP.with(|p| p.take()) {
+            apply_now_up_window(ui, target);
+        }
+        return;
+    }
+    schedule_pending_now_up(ui.as_weak(), 300);
+}
+
+/// now_down_window 的实现：一次性在当前层级内下降一个可见位置，不修改 up_tf。
+fn now_down_window_action(ui: &MainWindow) {
+    #[cfg(target_os = "windows")]
+    {
+        imp::now_down_window(ui);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        // winit 没有跨平台的“下降一个位置”接口；其他平台暂不处理。
+        let _ = ui;
+    }
 }
 
 /// 窗口第一次建好后，把 init 里写的 window_qp / window_mini 应用上。
@@ -284,6 +390,24 @@ pub fn new_MainWindow() -> Result<MainWindow, slint::PlatformError> {
         });
     }
 
+    // now_up_window / now_down_window：一次性改变 Z 序/实际层级，不修改 up_tf。
+    {
+        let weak = ui.as_weak();
+        ui.global::<WindowStyle>().on_now_up_window(move || {
+            if let Some(ui) = weak.upgrade() {
+                now_up_window_action(&ui);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.global::<WindowStyle>().on_now_down_window(move || {
+            if let Some(ui) = weak.upgrade() {
+                now_down_window_action(&ui);
+            }
+        });
+    }
+
     // 缩放开关 -> 同步给原生窗口过程
     #[cfg(target_os = "windows")]
     ui.global::<WindowStyle>()
@@ -349,7 +473,7 @@ fn schedule_setup(weak: slint::Weak<MainWindow>) {
 mod imp {
     use super::window_effect;
     use super::window_native;
-    use super::{Backdrop, MainWindow, WindowStyle};
+    use super::{Backdrop, MainWindow, WindowStyle, WindowLevel};
     use i_slint_backend_winit::WinitWindowAccessor;
     use i_slint_backend_winit::winit::platform::windows::WindowExtWindows;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -357,6 +481,10 @@ mod imp {
     use std::cell::Cell;
     use std::rc::Rc;
     use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindow, GetWindowLongPtrW, GW_HWNDNEXT, GWL_EXSTYLE, HWND_TOP, HWND_TOPMOST,
+        IsWindowVisible, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WS_EX_TOPMOST,
+    };
 
     /// 返回 true 表示窗口已就绪、效果已应用。
     pub fn setup(ui: &MainWindow) -> bool {
@@ -417,6 +545,81 @@ mod imp {
         ui.window().with_winit_window(move |winit_window| {
             winit_window.set_skip_taskbar(!show);
         });
+    }
+
+    /// now_up_window 的 Windows 实现：按 up_window 抬到置顶层或普通层最上；不修改 up_tf。
+    pub fn now_up_window(ui: &MainWindow, up_window: bool) {
+        let level = if up_window {
+            WindowLevel::AlwaysOnTop
+        } else {
+            WindowLevel::Normal
+        };
+        ui.window().with_winit_window(|winit_window| {
+            // Windows 会拒绝后台进程的置顶/抬升请求（窗口会被固定在焦点窗口下面）。
+            // 先激活窗口再设置层级和 Z 序；winit 的 focus_window 在必要时会模拟 Alt 键取得前台权限。
+            winit_window.focus_window();
+            // 让 winit 内部的窗口层级状态和目标保持一致，避免之后 winit 更新窗口样式时改回去。
+            winit_window.set_window_level(level);
+            let Some(hwnd) = hwnd_of(winit_window) else {
+                return;
+            };
+            // 再强制一次 Z 序：即使本来就在目标层级，也要抬到该层最上。
+            let insert_after = if up_window { HWND_TOPMOST } else { HWND_TOP };
+            let _ = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    insert_after,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                )
+            };
+        });
+    }
+
+    /// now_down_window 的 Windows 实现：在当前层级内下降一个可见窗口位置。
+    pub fn now_down_window(ui: &MainWindow) {
+        ui.window().with_winit_window(|winit_window| {
+            let Some(hwnd) = hwnd_of(winit_window) else {
+                return;
+            };
+            let topmost = is_topmost(hwnd);
+            let Some(next) = next_visible_same_band(hwnd, topmost) else {
+                return;
+            };
+            let _ = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    next,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                )
+            };
+        });
+    }
+
+    fn is_topmost(hwnd: HWND) -> bool {
+        (unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } & WS_EX_TOPMOST.0 as isize) != 0
+    }
+
+    /// 找到当前窗口下面第一个“同一置顶层/普通层”且可见的窗口。
+    fn next_visible_same_band(hwnd: HWND, topmost: bool) -> Option<HWND> {
+        let mut current = hwnd;
+        loop {
+            let next = unsafe { GetWindow(current, GW_HWNDNEXT) }.ok()?;
+            if next.0.is_null() || is_topmost(next) != topmost {
+                return None;
+            }
+            if unsafe { IsWindowVisible(next) }.as_bool() {
+                return Some(next);
+            }
+            current = next;
+        }
     }
 
     fn hwnd_of(winit_window: &impl HasWindowHandle) -> Option<HWND> {
