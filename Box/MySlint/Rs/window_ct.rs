@@ -33,6 +33,9 @@ use i_slint_backend_winit::winit::window::WindowLevel;
 pub const WINDOW_WIDTH: f32 = 640.0;
 pub const WINDOW_HEIGHT: f32 = 420.0;
 
+/// 与 MyWindow.slint 中 x/y 的默认值保持一致；表示“未手动设置”，启动时该轴自动居中。
+const POSITION_UNSET: f32 = -2147483648.0;
+
 thread_local! {
     /// half_close 隐藏窗口期间额外持有的 keep-alive。
     ///
@@ -47,6 +50,10 @@ thread_local! {
     static HALF_CLOSE_SHOW_SEQ: Cell<u64> = const { Cell::new(0) };
     /// half_close 显示后紧接着调用的 now_up_window 请求（记录调用时的 up_tf），等窗口重建完成后再执行。
     static PENDING_NOW_UP: Cell<Option<bool>> = const { Cell::new(None) };
+    /// 最近一次已知的逻辑窗口坐标；窗口不存在时，单轴修改用它保留另一轴。
+    static LAST_LOGICAL_POSITION: Cell<Option<(f32, f32)>> = const { Cell::new(None) };
+    /// 非 Windows 轮询同步时，上一次观察到的窗口位置。
+    static LAST_OBSERVED_WINDOW_POSITION: Cell<Option<(f32, f32)>> = const { Cell::new(None) };
 }
 
 /// Slint 1.19 没有公开的 keep-alive API，这里通过 private_unstable_api 获取 context 的 keep_alive。
@@ -67,6 +74,88 @@ fn release_half_close_keepalive() {
     drop(keepalive);
 }
 
+/// 原来的主屏居中坐标（DIP）。未手动设置的 x/y 轴继续使用这个位置。
+fn auto_center_position() -> (f32, f32) {
+    let screen_w = window_size::window_dip_width() as f32;
+    let screen_h = window_size::window_dip_height() as f32;
+    (
+        ((screen_w - WINDOW_WIDTH) / 2.0).max(0.0),
+        ((screen_h - WINDOW_HEIGHT) / 2.0).max(0.0),
+    )
+}
+
+/// 当前窗口的逻辑坐标（DIP）。窗口还不存在时返回 None（例如启动前或 half_close 销毁后）。
+fn current_logical_position(ui: &MainWindow) -> Option<(f32, f32)> {
+    if ui.window().with_winit_window(|_| ()).is_none() {
+        return None;
+    }
+    let scale = ui.window().scale_factor();
+    if scale <= 0.0 {
+        return None;
+    }
+    let pos = ui.window().position();
+    Some((pos.x as f32 / scale, pos.y as f32 / scale))
+}
+
+/// 取当前坐标；窗口不存在时退回最近一次已知坐标，最后再退回主屏居中。
+fn current_or_last_logical_position(ui: &MainWindow) -> (f32, f32) {
+    if let Some(pos) = current_logical_position(ui) {
+        LAST_LOGICAL_POSITION.with(|p| p.set(Some(pos)));
+        pos
+    } else {
+        LAST_LOGICAL_POSITION
+            .with(|p| p.get())
+            .unwrap_or_else(auto_center_position)
+    }
+}
+
+fn set_logical_position(ui: &MainWindow, x: f32, y: f32) {
+    LAST_LOGICAL_POSITION.with(|p| p.set(Some((x, y))));
+    ui.window().set_position(slint::LogicalPosition::new(x, y));
+}
+
+fn apply_window_x(ui: &MainWindow, x: f32) {
+    let (current_x, current_y) = current_or_last_logical_position(ui);
+    // 从系统同步回 x 时，这个回调也可能被触发；位置已经一致就不要再 SetWindowPos。
+    if (current_x - x).abs() <= 0.5 {
+        return;
+    }
+    set_logical_position(ui, x, current_y);
+}
+
+fn apply_window_y(ui: &MainWindow, y: f32) {
+    let (current_x, current_y) = current_or_last_logical_position(ui);
+    if (current_y - y).abs() <= 0.5 {
+        return;
+    }
+    set_logical_position(ui, current_x, y);
+}
+
+/// 非 Windows 平台没有 WM_MOVE 子类钩子，用低频轮询把外部移动同步回 x/y。
+fn start_automatic_position_sync(weak: slint::Weak<MainWindow>) {
+    slint::Timer::single_shot(std::time::Duration::from_millis(50), move || {
+        let Some(ui) = weak.upgrade() else {
+            return;
+        };
+        if let Some((cx, cy)) = current_logical_position(&ui) {
+            let style = ui.global::<WindowStyle>();
+            if let Some((lx, ly)) = LAST_OBSERVED_WINDOW_POSITION.with(|p| p.get()) {
+                // 只有窗口实际位置变化了才回写，并且只在属性还停留在旧位置时回写，
+                // 避免覆盖用户刚设置、尚未生效的 x/y。
+                if (cx - lx).abs() > 0.25 && (style.get_x() - lx).abs() <= 0.5 {
+                    style.set_x(cx);
+                }
+                if (cy - ly).abs() > 0.25 && (style.get_y() - ly).abs() <= 0.5 {
+                    style.set_y(cy);
+                }
+            }
+            LAST_OBSERVED_WINDOW_POSITION.with(|p| p.set(Some((cx, cy))));
+            LAST_LOGICAL_POSITION.with(|p| p.set(Some((cx, cy))));
+        }
+        start_automatic_position_sync(weak.clone());
+    });
+}
+
 /// 彻底关闭窗口并结束事件循环。
 fn close_session(ui: &MainWindow) {
     release_half_close_keepalive();
@@ -77,6 +166,18 @@ fn close_session(ui: &MainWindow) {
 /// 记录状态并隐藏窗口（供 half_close=true 使用）。
 fn hide_window_for_half_close(ui: &MainWindow) {
     HALF_CLOSE_MAXIMIZED.with(|m| m.set(ui.window().is_maximized()));
+    if let Some(pos) = current_logical_position(ui) {
+        LAST_LOGICAL_POSITION.with(|p| p.set(Some(pos)));
+    }
+    // 每次 hide 前根据 half_close_fast 选择：保留窗口（快）还是销毁窗口（省内存）。
+    let fast = ui.global::<WindowStyle>().get_half_close_fast();
+    unsafe {
+        if fast {
+            std::env::remove_var("SLINT_DESTROY_WINDOW_ON_HIDE");
+        } else {
+            std::env::set_var("SLINT_DESTROY_WINDOW_ON_HIDE", "1");
+        }
+    }
     let _ = ui.hide();
 }
 
@@ -303,6 +404,7 @@ pub fn new_MainWindow() -> Result<MainWindow, slint::PlatformError> {
     // half_close 隐藏时希望能真正释放原生窗口和渲染资源（省内存）：
     // Slint 1.19 的 winit 后端默认 hide() 只是 set_visible(false)；
     // 设置这个内部环境变量后 hide() 会销毁原生窗口并 suspend 渲染器，show() 时再重建。
+    // 这里先按默认的最省内存模式启动；之后每次 half_close 隐藏前会按 half_close_fast 重新调整。
     // 必须在创建任何窗口之前设置；未来 Slint 若不再识别它，也只是退回“只隐藏”，不影响功能。
     unsafe {
         std::env::set_var("SLINT_DESTROY_WINDOW_ON_HIDE", "1");
@@ -439,13 +541,41 @@ pub fn new_MainWindow() -> Result<MainWindow, slint::PlatformError> {
         });
     }
 
-    // 主屏居中
-    let screen_w = window_size::window_dip_width() as f32;
-    let screen_h = window_size::window_dip_height() as f32;
-    ui.window().set_position(slint::LogicalPosition::new(
-        ((screen_w - WINDOW_WIDTH) / 2.0).max(0.0),
-        ((screen_h - WINDOW_HEIGHT) / 2.0).max(0.0),
-    ));
+    // 初始位置：被手动设置过的 x/y 轴使用设置值，未设置的轴沿用原来的主屏居中。
+    // 先应用位置并回写实际坐标，再注册 x/y 回调，避免把这次初始化回写当成用户修改。
+    let (auto_x, auto_y) = auto_center_position();
+    let style = ui.global::<WindowStyle>();
+    let raw_x = style.get_x();
+    let raw_y = style.get_y();
+    let init_x = if raw_x == POSITION_UNSET { auto_x } else { raw_x };
+    let init_y = if raw_y == POSITION_UNSET { auto_y } else { raw_y };
+    set_logical_position(&ui, init_x, init_y);
+    style.set_x(init_x);
+    style.set_y(init_y);
+
+    // x/y 变化 -> 只更新对应轴，另一轴保持当前窗口位置。
+    {
+        let weak = ui.as_weak();
+        ui.global::<WindowStyle>().on_x_changed(move |x| {
+            if let Some(ui) = weak.upgrade() {
+                apply_window_x(&ui, x);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.global::<WindowStyle>().on_y_changed(move |y| {
+            if let Some(ui) = weak.upgrade() {
+                apply_window_y(&ui, y);
+            }
+        });
+    }
+
+    // Windows 用 WM_MOVE 子类处理实时同步；其他平台用定时器同步。
+    LAST_OBSERVED_WINDOW_POSITION.with(|p| p.set(Some((init_x, init_y))));
+    if !cfg!(target_os = "windows") && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        start_automatic_position_sync(ui.as_weak());
+    }
 
     #[cfg(target_os = "windows")]
     schedule_setup(ui.as_weak());
@@ -496,6 +626,7 @@ mod imp {
         let backdrop = style.get_backdrop();
         let enable_resize = style.get_enable_resize();
         let icon_tf = style.get_icon_tf();
+        let window_weak = ui.as_weak();
 
         ui.window().with_winit_window(move |winit_window| {
             let Some(hwnd) = hwnd_of(winit_window) else {
@@ -509,7 +640,7 @@ mod imp {
             window_effect::apply(hwnd, backdrop);
 
             // 关闭拉伸时，抑制边缘的原生缩放命中
-            window_native::install(hwnd);
+            window_native::install(hwnd, window_weak);
             window_native::set_resize_enabled(enable_resize);
 
             done2.set(true);
