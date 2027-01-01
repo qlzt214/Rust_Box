@@ -18,7 +18,7 @@ Rs {
         window_size.rs : 用来获取屏幕的分辨率，里面也有自动转化slint的DIP值的方法
         window_ct.rs : 一个全部由AI编写的模块，提供了主窗口背景的事件穿透功能
     }
-    只在Rs内部被依赖文件 {
+    只在Rs内部的private文件夹内的被依赖文件 {
         window_effect.rs {
             window_ct.rs
         }

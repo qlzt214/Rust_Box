@@ -16,11 +16,11 @@ use crate::{Backdrop, MainWindow, WindowStyle};
 mod window_size;
 
 #[cfg(target_os = "windows")]
-#[path = "window_effect.rs"]
+#[path = "private/window_ct/window_effect.rs"]
 mod window_effect;
 
 #[cfg(target_os = "windows")]
-#[path = "window_native.rs"]
+#[path = "private/window_ct/window_native.rs"]
 mod window_native;
 
 use slint::ComponentHandle;

@@ -43,6 +43,9 @@ fn main() {
                 (1 , "你好".to_string()),
                 (2 , "世界".to_string())
             ].into_iter().collect();
-           // TJIO::write_json(true , json , "E:\\Rust\\rust_project\\Windows启动器\\project\\src\\Box\\Rust_Box\\使用方法\\TJIO\\写入测试.json");
-           //
+            /*
+                第一个参数是是否递归创建这个文件，第二个参数是HashMap，第三个参数是写入路径。
+            */
+            TJIO::write_json(true , json , "E:\\Rust\\rust_project\\Windows启动器\\project\\src\\Box\\Rust_Box\\使用方法\\TJIO\\写入测试.json");
+
 }
