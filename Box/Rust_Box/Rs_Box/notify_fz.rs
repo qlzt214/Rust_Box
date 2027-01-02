@@ -22,6 +22,7 @@
 //! - 回调里不要做耗时操作，否则会阻塞后续事件的派发。
 //! - 事件类型：创建 / 删除 / 修改 / 重命名。
 //!   移出监听目录按“删除”上报，移入监听目录按“创建”上报。
+//! - 文件夹监听时会忽略编辑器生成的备份文件（文件名以 `~` 结尾，如 `a.txt~`）。
 //! - 重命名事件的 `other` 格式为 `旧文件名 => 新文件名`。
 
 use std::path::{Component, Path, PathBuf};
@@ -79,10 +80,19 @@ struct WatchContext {
 impl WatchContext {
     /// 判断某个事件路径是否与本次监听有关。
     fn relevant(&self, path: &Path) -> bool {
+        if self.is_ignored(path) {
+            return false;
+        }
         match &self.target_file {
             Some(target) => same_path(path, target),
             None => true,
         }
+    }
+
+    /// 文件夹模式下忽略编辑器生成的备份文件（如 `a.txt~`）。
+    /// 单文件模式下不启用，避免把用户明确监听的目标文件过滤掉。
+    fn is_ignored(&self, path: &Path) -> bool {
+        !self.file_mode && is_backup_file(path)
     }
 
     /// 构建要回调给用户的事件。
@@ -278,6 +288,7 @@ where
         EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => {
             // 完整重命名事件：paths = [旧路径, 新路径]。
             if let [from, to, ..] = debounced.paths.as_slice()
+                && !context.is_ignored(to)
                 && (context.relevant(from) || context.relevant(to))
             {
                 let other = format!("{} => {}", file_name(from), file_name(to));
@@ -336,6 +347,12 @@ fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+/// 是否是编辑器生成的备份文件（文件名以 `~` 结尾）。
+fn is_backup_file(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.to_string_lossy().ends_with('~'))
 }
 
 /// 把 notify 的错误种类转换成中文说明。
